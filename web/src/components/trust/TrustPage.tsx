@@ -152,6 +152,19 @@ export default function TrustPage() {
               label="FBiT Burned Forever"
             />
           </div>
+          {stats?.currentSupply != null && (
+            <p className="text-text-muted text-xs text-center mt-5 leading-relaxed">
+              Current supply: <span className="text-text-secondary">{formatFBiT(stats.currentSupply)} FBiT</span>
+              {' '}(250,000,000 − burned)
+              {stats.stakingBurned != null && (stats.otherBurned ?? 0) > 0 && (
+                <> · {formatFBiT(stats.stakingBurned)} from claims / compounds, {formatFBiT(stats.otherBurned ?? 0)} other on-chain burns</>
+              )}
+              {' '}·{' '}
+              <a href={`https://solscan.io/token/${FBIT_MINT}`} target="_blank" rel="noopener noreferrer" className="text-brand-400 hover:underline">
+                verify on Solscan
+              </a>
+            </p>
+          )}
         </div>
       </Reveal>
 

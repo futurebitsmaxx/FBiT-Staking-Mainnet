@@ -191,7 +191,14 @@ export interface PlatformStats {
   rewardRate: number;
   referralRewardRate: number;
   isPaused: boolean;
+  /** All FBiT burned on-chain: 250M initial supply − live mint supply (falls back to stakingBurned if the supply read fails). */
   totalBurned: number;
+  /** Burned by the staking program on claim / compound (Platform.total_burned). */
+  stakingBurned?: number;
+  /** Burned on-chain outside the staking program (e.g. direct wallet burns). */
+  otherBurned?: number;
+  /** Live FBiT mint supply (undefined if it couldn't be read). */
+  currentSupply?: number;
   /** Annual token emission driving PoS APY (token units, not raw) */
   annualEmission: number;
   /** Burn percentage on claim/compound in basis points (500 = 5% base; can rise to 1000 = 10% when the claim-referral chain is unpaid) */

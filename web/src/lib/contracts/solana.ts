@@ -527,6 +527,9 @@ export async function solanaIsPlatformInitialized(): Promise<boolean> {
  *   419 referral_percentages  u64[10] (80)
  *   499 last_release_time     i64 (8)
  */
+/** FBiT's fixed initial supply (mint authority renounced — can never grow). */
+const FBIT_INITIAL_SUPPLY = 250_000_000;
+
 export async function solanaFetchPlatformStats(): Promise<PlatformStats | null> {
   try {
     const connection = getRpcConnection();
@@ -584,6 +587,26 @@ export async function solanaFetchPlatformStats(): Promise<PlatformStats | null> 
 
     const referralPercentages = Array.from({ length: 10 }, (_, i) => u64ToNum(419 + i * 8));
 
+    // Burn: Platform.total_burned (@313) only counts burns made BY the staking
+    // program (claim / compound). Tokens burned any other way (e.g. a holder or
+    // the team burning directly from a wallet) never touch that counter, so the
+    // true on-chain figure is the fixed 250M initial supply minus the mint's live
+    // supply. Mint authority is renounced, so supply can only ever go down.
+    const stakingBurned = toFBiT(313);
+    let totalBurned = stakingBurned;
+    let currentSupply: number | undefined;
+    try {
+      const mint = new PublicKey(d.subarray(72, 104));
+      const sup = await connection.getTokenSupply(mint);
+      const s = Number(sup.value.uiAmountString);
+      if (Number.isFinite(s) && s > 0 && s <= FBIT_INITIAL_SUPPLY) {
+        currentSupply = s;
+        totalBurned = Math.max(stakingBurned, FBIT_INITIAL_SUPPLY - s);
+      }
+    } catch (e) {
+      console.warn('[solanaFetchPlatformStats] mint supply unavailable, showing staking burns only:', e);
+    }
+
     // v5 Team Target safety fields (zero until the v5 program has run once):
     // v5_activated_at @507, team_window_start @515, budget @523, paid @531, total @539.
     const hasV5 = d.length >= 547;
@@ -597,7 +620,10 @@ export async function solanaFetchPlatformStats(): Promise<PlatformStats | null> 
       rewardRate:            u64ToNum(104),
       referralRewardRate:    u64ToNum(112),
       isPaused:              d[144] === 1,
-      totalBurned:           toFBiT(313),
+      totalBurned,
+      stakingBurned,
+      otherBurned:           Math.max(0, totalBurned - stakingBurned),
+      currentSupply,
       annualEmission,
       burnBps:               u64ToNum(411),
       effectiveAPY,

@@ -972,8 +972,14 @@ function BurnEmissionPanel({ stats, network, priceUsd }: { stats: PlatformStats;
           <p className="text-text-muted text-xs font-display uppercase tracking-wider mb-1">Total Burned</p>
           <p className="font-display font-bold text-accent-rose text-lg sm:text-xl">{formatNumber(stats.totalBurned, 8)}</p>
           <p className="text-text-secondary text-xs mt-0.5">
-            FBiT permanently destroyed <UsdValue amount={stats.totalBurned} priceUsd={priceUsd} />
+            FBiT permanently destroyed on-chain <UsdValue amount={stats.totalBurned} priceUsd={priceUsd} />
           </p>
+          {stats.stakingBurned != null && (stats.otherBurned ?? 0) > 0 && (
+            <p className="text-text-muted text-[11px] mt-1 leading-snug">
+              Claims / compounds: {formatNumber(stats.stakingBurned, 2)}<br />
+              Other on-chain burns: {formatNumber(stats.otherBurned ?? 0, 2)}
+            </p>
+          )}
         </div>
         <div>
           <p className="text-text-muted text-xs font-display uppercase tracking-wider mb-1">Burn Rate</p>
