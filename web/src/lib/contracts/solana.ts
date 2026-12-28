@@ -28,6 +28,7 @@ const ACCOUNT_DISCRIMINATORS: Record<string, number[]> = {
   Platform:    [77,  92, 204,  58, 187,  98,  91,  12],
   UserAccount: [211,  33, 136,  16, 186, 110, 242, 127],
   StakeEntry:  [187, 127,   9,  35, 155,  68,  86,  40],
+  TeamRewardClaim: [208, 79, 182, 156, 214, 138, 235, 235],
 };
 // Instruction discriminators: sha256("global:<rust_snake_case_name>")[0..8]
 // Old Anchor IDLs show camelCase names but programs use snake_case for hashing.
@@ -56,6 +57,11 @@ const IX_DISCRIMINATORS: Record<string, number[]> = {
   updateUserTeamStats:   [137, 242, 244, 142, 224,  98, 192, 229],
   setLockPeriodApy:      [129,  70, 210,  21,  87, 145, 193, 150],
   fixBump:               [ 55, 162,  45, 211, 135, 185,  66, 103],
+  // v5 Team Target. Without these the instruction was sent with no
+  // discriminator at all and the program rejected every claim.
+  claimTeamTargetReward:      [129,  39, 224,  28, 221, 231,  22,  15],
+  claimTeamTargetRemainder:   [131, 226,  27, 121,  12, 133,  84,  35],
+  syncTeamTiers:              [ 14, 162,  10, 127, 181,  53, 149, 148],
 };
 
 // Event discriminators: sha256("event:<Name>")[0..8]. Used to pull the exact,
