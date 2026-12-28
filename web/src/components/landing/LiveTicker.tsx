@@ -92,12 +92,50 @@ function useHolderCount(): number | null {
   return count;
 }
 
+/** Live FBiT mint supply via `getTokenSupply`. Mint authority is renounced, so
+ *  supply can only fall: 250M − supply is every FBiT ever burned on-chain (staking
+ *  claim/compound burns AND direct wallet burns). One cheap call, same 5-minute
+ *  refresh as the holder count. Hidden (null) if the RPC call fails. */
+function useMintSupply(): number | null {
+  const [supply, setSupply] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      const mint = NETWORK_CONFIG.solana.stakeTokenAddress;
+      if (!mint) return;
+      try {
+        const res = await fetch(NETWORK_CONFIG.solana.rpcUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 'supply', method: 'getTokenSupply', params: [mint] }),
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const s = Number(json?.result?.value?.uiAmountString);
+        if (!cancelled && Number.isFinite(s) && s > 0 && s <= TOTAL_SUPPLY) setSupply(s);
+      } catch {
+        /* keep the last good value / stay hidden */
+      }
+    }
+
+    load();
+    const timer = setInterval(load, HOLDERS_REFRESH_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+
+  return supply;
+}
+
 /** Sticky bottom live-stats bar for the marketing homepage — price/24h/mcap/liquidity
  *  from the same GeckoTerminal-backed hook already used for the Stake/Swap tabs, plus
- *  a holder count from Helius. */
+ *  a holder count from Helius and the live on-chain burn. */
 export default function LiveTicker() {
   const { pairs, isLoading, source } = useTokenPrice();
   const holders = useHolderCount();
+  const supply = useMintSupply();
+  const burned = supply != null ? TOTAL_SUPPLY - supply : null;
   const pair = pairs[0];
 
   const price     = pair ? parseFloat(pair.priceUsd) : null;
@@ -106,7 +144,8 @@ export default function LiveTicker() {
   // "▲ 0.00%" instead of the "we don't know yet" it actually means.
   const change    = pair && source === 'geckoterminal' ? pair.priceChange24h : null;
   const liquidity = pair ? pair.liquidityUsd : null;
-  const marketCap = price != null ? price * TOTAL_SUPPLY : null;
+  // Market cap on the live (post-burn) supply; 250M only until the supply loads.
+  const marketCap = price != null ? price * (supply ?? TOTAL_SUPPLY) : null;
 
   return (
     <div
@@ -124,6 +163,13 @@ export default function LiveTicker() {
         <Stat label="PRICE">{price != null ? formatPrice(price) : (isLoading ? '···' : '—')}</Stat>
         <Stat label="LIQ">{liquidity != null ? formatCompactUsd(liquidity) : (isLoading ? '···' : '—')}</Stat>
         {holders != null && <Stat label="HOLDERS">{formatCompactNumber(holders)}</Stat>}
+        {burned != null && burned > 0 && (
+          <Stat label="BURNED">
+            <span className="text-accent-rose" title={`${burned.toLocaleString('en-US', { maximumFractionDigits: 0 })} FBiT burned on-chain forever`}>
+              🔥 {formatCompactNumber(burned)}
+            </span>
+          </Stat>
+        )}
       </div>
     </div>
   );
