@@ -1141,6 +1141,21 @@ export async function solanaGetClaimedTeamTiers(ownerAddress: string): Promise<b
   return (await solanaGetTeamRewardClaims(ownerAddress)).map(r => r !== null);
 }
 
+/**
+ * The "create my FBiT token account" instruction, only when that account is
+ * missing. Every wallet that has staked already has it, and some wallet
+ * simulators (Binance Wallet) refused the claim when this extra instruction
+ * was included, so it is left out whenever it isn't needed.
+ */
+async function ownRewardAtaPreIxs(owner: PublicKey): Promise<TransactionInstruction[]> {
+  const rewardMint = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
+  try {
+    const info = await getRpcConnection().getAccountInfo(ata(rewardMint, owner));
+    if (info) return [];
+  } catch { /* unknown → include it; it is idempotent */ }
+  return [createOwnRewardAtaIx(owner)];
+}
+
 /** Idempotent "create my FBiT token account" — the reward lands there. */
 function createOwnRewardAtaIx(owner: PublicKey): TransactionInstruction {
   const rewardMint   = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
@@ -1190,7 +1205,7 @@ export async function solanaClaimTeamTargetRemainder(tierIndex: number): Promise
       owner,
       tokenProgram:     TOKEN_PROGRAM_ID,
     })
-    .preInstructions([createOwnRewardAtaIx(owner)])
+    .preInstructions(await ownRewardAtaPreIxs(owner))
     .rpc();
 
   const after = await readClaimPaid(owner, tierIndex);
@@ -1219,20 +1234,9 @@ export async function solanaClaimTeamTargetReward(tierIndex: number): Promise<{ 
   const bps     = new BN(platform.teamTierBonusBps[tierIndex].toString());
   const amount  = fromLamports(minTeam.mul(bps).divn(10_000));
 
-  // The reward lands in the wallet's FBiT token account — create it first if the
-  // wallet doesn't have one yet (idempotent, so harmless when it already exists).
-  const createAtaIx = new TransactionInstruction({
-    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
-    keys: [
-      { pubkey: owner,                   isSigner: true,  isWritable: true  },
-      { pubkey: userTokenAcc,            isSigner: false, isWritable: true  },
-      { pubkey: owner,                   isSigner: false, isWritable: false },
-      { pubkey: rewardMint,              isSigner: false, isWritable: false },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: TOKEN_PROGRAM_ID,        isSigner: false, isWritable: false },
-    ],
-    data: Buffer.from([1]), // CreateIdempotent
-  });
+  // The reward lands in the wallet's FBiT token account; it is created first
+  // only if the wallet doesn't have one yet.
+  const preIxs = await ownRewardAtaPreIxs(owner);
 
   const tx = await (program.methods as any)
     .claimTeamTargetReward(tierIndex)
@@ -1246,7 +1250,7 @@ export async function solanaClaimTeamTargetReward(tierIndex: number): Promise<{ 
       tokenProgram:     TOKEN_PROGRAM_ID,
       systemProgram:    SystemProgram.programId,
     })
-    .preInstructions([createAtaIx])
+    .preInstructions(preIxs)
     .rpc();
 
   const rec = await readClaimPaid(owner, tierIndex);
