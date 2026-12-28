@@ -2496,6 +2496,13 @@ export async function jupiterGetQuote(
     }
     throw new Error(data?.error ?? 'No swap route found for this pair/amount.');
   }
+  // The quote is passed back to Jupiter as-is to build the transaction, so it
+  // must be for exactly the pair, amount and slippage the user asked for.
+  if (data.inputMint !== inputMint || data.outputMint !== outputMint ||
+      String(data.inAmount) !== amountRaw || Number(data.slippageBps) > slippageBps ||
+      !(BigInt(String(data.outAmount ?? '0')) > BigInt(0))) {
+    throw new Error('Swap quote did not match your request. Please try again.');
+  }
   return {
     inputMint, outputMint,
     inAmountRaw:    String(data.inAmount),
@@ -2533,7 +2540,13 @@ export async function jupiterExecuteSwap(quote: JupiterQuote): Promise<{ txHash:
 
   const txBytes = Uint8Array.from(atob(swapData.swapTransaction), c => c.charCodeAt(0));
   const tx = VersionedTransaction.deserialize(txBytes);
-  assertSafeJupiterTx(tx, owner, quote.outputMint, Object.values(JUPITER_FEE_ACCOUNTS));
+  assertSafeJupiterTx(tx, owner, quote.outputMint, Object.values(JUPITER_FEE_ACCOUNTS), {
+    inputMint:    quote.inputMint,
+    inAmountRaw:  quote.inAmountRaw,
+    outAmountRaw: quote.outAmountRaw,
+    slippageBps:  quote.slippageBps,
+    maxFeeBps:    feeAccount ? JUPITER_PLATFORM_FEE_BPS : 0,
+  });
 
   const signedTx: VersionedTransaction = await wrapSolanaSign(() => wallet.signTransaction(tx));
   const rawTx = signedTx.serialize();
