@@ -272,6 +272,44 @@ export type FbitStaking = {
         { "name": "authority", "isMut": false, "isSigner": true }
       ],
       "args": []
+    },
+    {
+      "name": "claimTeamTargetReward",
+      "accounts": [
+        { "name": "platform", "isMut": true, "isSigner": false },
+        { "name": "userAccount", "isMut": false, "isSigner": false },
+        { "name": "teamRewardClaim", "isMut": true, "isSigner": false },
+        { "name": "userTokenAccount", "isMut": true, "isSigner": false },
+        { "name": "rewardVault", "isMut": true, "isSigner": false },
+        { "name": "owner", "isMut": true, "isSigner": true },
+        { "name": "tokenProgram", "isMut": false, "isSigner": false },
+        { "name": "systemProgram", "isMut": false, "isSigner": false }
+      ],
+      "args": [
+        { "name": "tierIndex", "type": "u8" }
+      ]
+    },
+    {
+      "name": "claimTeamTargetRemainder",
+      "accounts": [
+        { "name": "platform", "isMut": true, "isSigner": false },
+        { "name": "userAccount", "isMut": false, "isSigner": false },
+        { "name": "teamRewardClaim", "isMut": true, "isSigner": false },
+        { "name": "userTokenAccount", "isMut": true, "isSigner": false },
+        { "name": "rewardVault", "isMut": true, "isSigner": false },
+        { "name": "owner", "isMut": false, "isSigner": true },
+        { "name": "tokenProgram", "isMut": false, "isSigner": false }
+      ],
+      "args": [
+        { "name": "tierIndex", "type": "u8" }
+      ]
+    },
+    {
+      "name": "syncTeamTiers",
+      "accounts": [
+        { "name": "platform", "isMut": true, "isSigner": false }
+      ],
+      "args": []
     }
   ],
   "accounts": [
@@ -305,7 +343,12 @@ export type FbitStaking = {
           { "name": "annualEmission", "type": "u64" },
           { "name": "burnBps", "type": "u64" },
           { "name": "referralPercentages", "type": { "array": ["u64", 10] } },
-          { "name": "lastReleaseTime", "type": "i64" }
+          { "name": "lastReleaseTime", "type": "i64" },
+          { "name": "v5ActivatedAt", "type": "i64" },
+          { "name": "teamWindowStart", "type": "i64" },
+          { "name": "teamWindowBudget", "type": "u64" },
+          { "name": "teamWindowPaid", "type": "u64" },
+          { "name": "teamRewardsPaidTotal", "type": "u64" }
         ]
       }
     },
@@ -347,6 +390,21 @@ export type FbitStaking = {
           { "name": "bump", "type": "u8" }
         ]
       }
+    },
+    {
+      "name": "TeamRewardClaim",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "owner", "type": "publicKey" },
+          { "name": "tierIndex", "type": "u8" },
+          { "name": "amount", "type": "u64" },
+          { "name": "paid", "type": "u64" },
+          { "name": "claimedAt", "type": "i64" },
+          { "name": "lastPaidAt", "type": "i64" },
+          { "name": "bump", "type": "u8" }
+        ]
+      }
     }
   ],
   "errors": [
@@ -382,7 +440,15 @@ export type FbitStaking = {
     { "code": 6029, "name": "AboveMaxStake", "msg": "Stake amount exceeds maximum (250M FBiT)" },
     { "code": 6030, "name": "InvalidReferralATA", "msg": "Invalid referral token account" },
     { "code": 6031, "name": "ReferrerRequired", "msg": "A valid referrer is required to register" },
-    { "code": 6032, "name": "ReferralPercentagesTooHigh", "msg": "Total referral BPS exceeds 50% maximum" }
+    { "code": 6032, "name": "ReferralPercentagesTooHigh", "msg": "Total referral BPS exceeds 50% maximum" },
+    { "code": 6033, "name": "ReferrerNotActive", "msg": "Referrer must have an active stake before their link can be used" },
+    { "code": 6034, "name": "IncompleteUplineChain", "msg": "Upline chain incomplete - every referral ancestor (up to 10 levels) must be included" },
+    { "code": 6035, "name": "InvalidUplineAccount", "msg": "Upline account does not match the on-chain referral chain" },
+    { "code": 6036, "name": "TeamTargetNotReached", "msg": "Team target not reached for this tier (downline stake, own stake excluded)" },
+    { "code": 6037, "name": "NoActiveStake", "msg": "An active stake of your own is required" },
+    { "code": 6038, "name": "OwnStakeBelowReward", "msg": "Your own active stake must be at least the Team Target Reward amount" },
+    { "code": 6039, "name": "TeamRewardBudgetExhausted", "msg": "This month's Team Target Reward budget is used up - the rest is paid in the next 30-day window" },
+    { "code": 6040, "name": "TeamRewardFullyPaid", "msg": "This Team Target Reward has already been paid in full" }
   ]
 };
 
@@ -660,6 +726,44 @@ export const IDL: FbitStaking = {
         { "name": "authority", "isMut": false, "isSigner": true }
       ],
       "args": []
+    },
+    {
+      "name": "claimTeamTargetReward",
+      "accounts": [
+        { "name": "platform", "isMut": true, "isSigner": false },
+        { "name": "userAccount", "isMut": false, "isSigner": false },
+        { "name": "teamRewardClaim", "isMut": true, "isSigner": false },
+        { "name": "userTokenAccount", "isMut": true, "isSigner": false },
+        { "name": "rewardVault", "isMut": true, "isSigner": false },
+        { "name": "owner", "isMut": true, "isSigner": true },
+        { "name": "tokenProgram", "isMut": false, "isSigner": false },
+        { "name": "systemProgram", "isMut": false, "isSigner": false }
+      ],
+      "args": [
+        { "name": "tierIndex", "type": "u8" }
+      ]
+    },
+    {
+      "name": "claimTeamTargetRemainder",
+      "accounts": [
+        { "name": "platform", "isMut": true, "isSigner": false },
+        { "name": "userAccount", "isMut": false, "isSigner": false },
+        { "name": "teamRewardClaim", "isMut": true, "isSigner": false },
+        { "name": "userTokenAccount", "isMut": true, "isSigner": false },
+        { "name": "rewardVault", "isMut": true, "isSigner": false },
+        { "name": "owner", "isMut": false, "isSigner": true },
+        { "name": "tokenProgram", "isMut": false, "isSigner": false }
+      ],
+      "args": [
+        { "name": "tierIndex", "type": "u8" }
+      ]
+    },
+    {
+      "name": "syncTeamTiers",
+      "accounts": [
+        { "name": "platform", "isMut": true, "isSigner": false }
+      ],
+      "args": []
     }
   ],
   "accounts": [
@@ -693,7 +797,12 @@ export const IDL: FbitStaking = {
           { "name": "annualEmission", "type": "u64" },
           { "name": "burnBps", "type": "u64" },
           { "name": "referralPercentages", "type": { "array": ["u64", 10] } },
-          { "name": "lastReleaseTime", "type": "i64" }
+          { "name": "lastReleaseTime", "type": "i64" },
+          { "name": "v5ActivatedAt", "type": "i64" },
+          { "name": "teamWindowStart", "type": "i64" },
+          { "name": "teamWindowBudget", "type": "u64" },
+          { "name": "teamWindowPaid", "type": "u64" },
+          { "name": "teamRewardsPaidTotal", "type": "u64" }
         ]
       }
     },
@@ -735,6 +844,21 @@ export const IDL: FbitStaking = {
           { "name": "bump", "type": "u8" }
         ]
       }
+    },
+    {
+      "name": "TeamRewardClaim",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "owner", "type": "publicKey" },
+          { "name": "tierIndex", "type": "u8" },
+          { "name": "amount", "type": "u64" },
+          { "name": "paid", "type": "u64" },
+          { "name": "claimedAt", "type": "i64" },
+          { "name": "lastPaidAt", "type": "i64" },
+          { "name": "bump", "type": "u8" }
+        ]
+      }
     }
   ],
   "errors": [
@@ -770,6 +894,14 @@ export const IDL: FbitStaking = {
     { "code": 6029, "name": "AboveMaxStake", "msg": "Stake amount exceeds maximum (250M FBiT)" },
     { "code": 6030, "name": "InvalidReferralATA", "msg": "Invalid referral token account" },
     { "code": 6031, "name": "ReferrerRequired", "msg": "A valid referrer is required to register" },
-    { "code": 6032, "name": "ReferralPercentagesTooHigh", "msg": "Total referral BPS exceeds 50% maximum" }
+    { "code": 6032, "name": "ReferralPercentagesTooHigh", "msg": "Total referral BPS exceeds 50% maximum" },
+    { "code": 6033, "name": "ReferrerNotActive", "msg": "Referrer must have an active stake before their link can be used" },
+    { "code": 6034, "name": "IncompleteUplineChain", "msg": "Upline chain incomplete - every referral ancestor (up to 10 levels) must be included" },
+    { "code": 6035, "name": "InvalidUplineAccount", "msg": "Upline account does not match the on-chain referral chain" },
+    { "code": 6036, "name": "TeamTargetNotReached", "msg": "Team target not reached for this tier (downline stake, own stake excluded)" },
+    { "code": 6037, "name": "NoActiveStake", "msg": "An active stake of your own is required" },
+    { "code": 6038, "name": "OwnStakeBelowReward", "msg": "Your own active stake must be at least the Team Target Reward amount" },
+    { "code": 6039, "name": "TeamRewardBudgetExhausted", "msg": "This month's Team Target Reward budget is used up - the rest is paid in the next 30-day window" },
+    { "code": 6040, "name": "TeamRewardFullyPaid", "msg": "This Team Target Reward has already been paid in full" }
   ]
 };

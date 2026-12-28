@@ -67,7 +67,7 @@ export default function AboutPage() {
 
         <Section title="Our History">
           FutureBit Staking&apos;s smart contract launched on Solana Mainnet on <b style={{ color: '#f1f5f9' }}>May 7, 2026</b>,
-          going live with dynamic Proof-of-Stake staking, a 10-level referral system, Team Target Bonuses, and a deflationary burn
+          going live with dynamic Proof-of-Stake staking, a 10-level referral system, Team Target Rewards, and a deflationary burn
           mechanism from day one. On <b style={{ color: '#f1f5f9' }}>August 5, 2026</b>, the project completed a deliberate
           Consolidation and Security phase: FBiT was migrated to a fixed-supply v2 token of 250,000,000, with mint authority
           permanently renounced, 100% of protocol liquidity locked or burned, and an independent smart-contract security review
@@ -98,7 +98,7 @@ export default function AboutPage() {
           <ul style={{ paddingLeft: 20, lineHeight: 2, color: 'var(--text-secondary)' }}>
             <li><b style={{ color: '#f1f5f9' }}>Staking</b> — lock FBiT to earn dynamic Proof-of-Stake rewards (10%-300% APY), funded by a dedicated emission reserve rather than new buyers&apos; capital.</li>
             <li><b style={{ color: '#f1f5f9' }}>Referral income</b> — earn on two separate layers: a one-time 10-level commission when someone first stakes, plus a recurring commission on every claim/compound from active referrals (levels 1-5).</li>
-            <li><b style={{ color: '#f1f5f9' }}>Team Target Bonuses</b> — extra APY based on your entire downline network&apos;s combined stake, not just direct referrals.</li>
+            <li><b style={{ color: '#f1f5f9' }}>Team Target Rewards</b> — a one-time FBiT reward, paid directly to your wallet, each time your downline network&apos;s combined stake (10 levels deep) reaches a new target. Each tier pays once (target × tier %, e.g. 100,000 × 1% = 1,000 FBiT); any active stake of your own is enough to claim, and payouts are capped at 5% of the reward pool per 30 days (any shortfall stays reserved for you).</li>
             <li><b style={{ color: '#f1f5f9' }}>Liquidity provision</b> — deposit single-sided SOL into the live FBiT/SOL pool and earn real trading fees, no FBiT needed upfront.</li>
             <li><b style={{ color: '#f1f5f9' }}>Open market trading</b> — FBiT trades freely on Solana DEXs, no permission or lock-up required just to hold or exchange it.</li>
             <li><b style={{ color: '#f1f5f9' }}>Future governance</b> — as the protocol matures, FBiT is planned to gain a governance role for active holders.</li>

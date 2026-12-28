@@ -21,7 +21,7 @@ import { checkRateLimit, sanitizeErrorMessage } from '@/lib/security';
 import ContractSetupNotice from '@/components/ui/ContractSetupNotice';
 import UsdValue from '@/components/ui/UsdValue';
 import { useTokenPrice } from '@/hooks/useTokenPrice';
-import { LOCK_PERIOD, TEAM_TARGET_TIERS, type PlatformStats } from '@/types';
+import { LOCK_PERIOD, TEAM_TARGET_TIERS, TEAM_REWARD_WINDOW_DAYS, TEAM_REWARD_WINDOW_PERCENT, teamTargetRewardAmount, teamTargetPaidTotal, type PlatformStats } from '@/types';
 import { solanaGetTokenBalance } from '@/lib/contracts/solana';
 
 type ActionKey = string;
@@ -105,10 +105,10 @@ export default function Dashboard() {
   // 10 reward-eligible levels) — a downline chain can run deeper than that.
   const networkTotal = referralInfo?.fullNetworkSize ?? 0;
   const effectiveTeamSize = Math.max(userAccount?.teamSize ?? 0, networkTotal);
-  // Same depth-cap bug as team_size: on-chain team_total_staked only propagates
-  // up the nearest 10 ancestors from each staker, so it undercounts for deeper
-  // networks — use the full-depth BFS sum for Team Target Bonus tier math.
-  const effectiveTeamTotalStaked = Math.max(userAccount?.teamTotalStaked ?? 0, referralInfo?.fullNetworkTotalStaked ?? 0);
+  // Team Target Reward eligibility deliberately uses ONLY the on-chain downline
+  // stake (userAccount.downlineStaked — own stake excluded, 10 levels deep): it is
+  // exactly what claim_team_target_reward checks, so the card can never show a
+  // tier as reached that the contract would then refuse to pay.
 
   const activeStakes = stakes
     .filter(s => s.isActive)
@@ -305,6 +305,55 @@ export default function Dashboard() {
       setActionLoading(key, false);
     }
   }, [stakes, contract, unstakeEntry, addTransaction, selectedNetwork, fetchTokenBalance]);
+
+  const handleClaimTeamTarget = useCallback(async (tierIndex: number, tierLabel: string, mode: 'claim' | 'remainder') => {
+    if (!checkRateLimit('teamTarget', { maxCalls: 5, windowMs: 60_000 })) {
+      toast.error('Too many claim attempts. Please wait a minute.');
+      return;
+    }
+    const key = `team-tier-${tierIndex}`;
+    setActionLoading(key, true);
+    try {
+      if (!contract.isLive) throw new Error('Contract not configured. Set up your deployment addresses to execute on-chain transactions.');
+      let paid: number; let txHash: string; let stillOwed = 0;
+      if (mode === 'claim') {
+        const r = await contract.claimTeamTargetReward(tierIndex);
+        paid = r.paid; txHash = r.txHash; stillOwed = Math.max(0, r.amount - r.paid);
+      } else {
+        const r = await contract.claimTeamTargetRemainder(tierIndex);
+        paid = r.paid; txHash = r.txHash; stillOwed = r.remaining;
+      }
+      void contract.syncPlatformStats().catch(() => {});
+      void contract.syncUserData().catch(() => {});
+      void fetchTokenBalance();
+      if (paid > 0) {
+        addTransaction({
+          id: Date.now().toString(),
+          type: 'team_bonus',
+          label: `Team Target Reward · ${tierLabel}: ${formatNumber(paid)} FBiT`,
+          amount: paid,
+          txHash,
+          timestamp: Date.now(),
+          status: 'success',
+          network: selectedNetwork,
+        });
+      }
+      if (stillOwed > 0) {
+        toast.success(
+          `🎯 ${tierLabel}: ${formatNumber(paid)} FBiT sent. ${formatNumber(stillOwed)} FBiT is reserved for you and can be collected when the next monthly budget opens.`,
+          { duration: 8000 },
+        );
+      } else {
+        toast.success(`🎯 ${tierLabel} — ${formatNumber(paid)} FBiT sent to your wallet!`);
+      }
+    } catch (err: any) {
+      console.error('[handleClaimTeamTarget] error:', err);
+      toast.error(sanitizeErrorMessage(err));
+      void contract.syncUserData().catch(() => {});
+    } finally {
+      setActionLoading(key, false);
+    }
+  }, [contract, addTransaction, selectedNetwork, fetchTokenBalance]);
 
   if (!address) {
     return (
@@ -555,13 +604,17 @@ export default function Dashboard() {
       {/* Burn & PoS Emission */}
       <BurnEmissionPanel stats={platformStats} network={selectedNetwork} priceUsd={fbitPriceUsd} />
 
-      {/* Team Target Bonus */}
-      <TeamTargetBonusCard
-        teamTotalStaked={effectiveTeamTotalStaked}
+      {/* Team Target Reward */}
+      <TeamTargetRewardCard
+        downlineStaked={userAccount?.downlineStaked ?? 0}
+        ownStaked={userAccount?.totalStaked ?? 0}
         teamSize={effectiveTeamSize}
-        onChainBonusBps={userAccount?.currentTierBonusBps}
+        claimedTiers={userAccount?.claimedTeamTiers}
+        teamRewardClaims={userAccount?.teamRewardClaims}
         liveTiers={platformStats.teamTiers as typeof TEAM_TARGET_TIERS[number][] | undefined}
         priceUsd={fbitPriceUsd}
+        loading={loading}
+        onClaim={handleClaimTeamTarget}
       />
 
       {/* Daily Claim Info */}
@@ -668,96 +721,120 @@ function ActionButton({
   );
 }
 
-// ─── Team Target Bonus Card ────────────────────────────────────────────────────
+// ─── Team Target Reward Card ───────────────────────────────────────────────────
 
-function TeamTargetBonusCard({ teamTotalStaked, teamSize, onChainBonusBps, liveTiers, priceUsd }: { teamTotalStaked: number; teamSize: number; onChainBonusBps?: number; liveTiers?: typeof TEAM_TARGET_TIERS[number][]; priceUsd: number | null }) {
+type TierColor = typeof TEAM_TARGET_TIERS[number]['color'];
+
+const TIER_TEXT: Record<TierColor, string> = {
+  amber:  'text-accent-amber',
+  slate:  'text-slate-400',
+  yellow: 'text-yellow-400',
+  cyan:   'text-accent-cyan',
+  purple: 'text-accent-purple',
+  rose:   'text-accent-rose',
+  green:  'text-emerald-400',
+  blue:   'text-blue-400',
+  gray:   'text-gray-400',
+  brand:  'text-brand-400',
+};
+const TIER_BG: Record<TierColor, string> = {
+  amber:  'bg-accent-amber/20',
+  slate:  'bg-slate-400/20',
+  yellow: 'bg-yellow-400/20',
+  cyan:   'bg-accent-cyan/20',
+  purple: 'bg-accent-purple/20',
+  rose:   'bg-accent-rose/20',
+  green:  'bg-emerald-400/20',
+  blue:   'bg-blue-400/20',
+  gray:   'bg-gray-400/20',
+  brand:  'bg-brand-400/20',
+};
+const TIER_BAR: Record<TierColor, string> = {
+  amber:  'bg-accent-amber',
+  slate:  'bg-slate-400',
+  yellow: 'bg-yellow-400',
+  cyan:   'bg-accent-cyan',
+  purple: 'bg-accent-purple',
+  rose:   'bg-accent-rose',
+  green:  'bg-emerald-400',
+  blue:   'bg-blue-400',
+  gray:   'bg-gray-400',
+  brand:  'bg-brand-400',
+};
+
+function TeamTargetRewardCard({
+  downlineStaked, ownStaked, teamSize, claimedTiers, teamRewardClaims, liveTiers, priceUsd, loading, onClaim,
+}: {
+  downlineStaked: number;
+  ownStaked: number;
+  teamSize: number;
+  claimedTiers?: boolean[];
+  teamRewardClaims?: ({ amount: number; paid: number } | null)[];
+  liveTiers?: typeof TEAM_TARGET_TIERS[number][];
+  priceUsd: number | null;
+  loading: Record<string, boolean>;
+  onClaim: (tierIndex: number, tierLabel: string, mode: 'claim' | 'remainder') => void;
+}) {
   const tiers = liveTiers ?? TEAM_TARGET_TIERS;
-  // Find current and next tier using on-chain values when available
-  const activeTierIndex = (() => {
-    for (let i = tiers.length - 1; i >= 0; i--) {
-      if (teamTotalStaked >= tiers[i].minTeamStaked) return i;
-    }
+  const claimed = (i: number) => claimedTiers?.[i] === true;
+  const record = (i: number) => teamRewardClaims?.[i] ?? null;
+  // Owed remainder (claimed but the monthly budget only paid part of it).
+  const owed = (i: number) => {
+    const r = record(i);
+    return r ? Math.max(0, r.amount - r.paid) : 0;
+  };
+  const reached = (i: number) => downlineStaked >= tiers[i].minTeamStaked;
+
+  const highestReached = (() => {
+    for (let i = tiers.length - 1; i >= 0; i--) if (reached(i)) return i;
     return -1;
   })();
-
-  const activeTier = activeTierIndex >= 0 ? tiers[activeTierIndex] : null;
-  const nextTier   = activeTierIndex < tiers.length - 1
-    ? tiers[activeTierIndex + 1]
-    : null;
-
-  const progress = nextTier
-    ? Math.min(100, (teamTotalStaked / nextTier.minTeamStaked) * 100)
-    : 100;
-
-  type TierColor = typeof TEAM_TARGET_TIERS[number]['color'];
-
-  const tierColorMap: Record<TierColor, string> = {
-    amber:  'text-accent-amber',
-    slate:  'text-slate-400',
-    yellow: 'text-yellow-400',
-    cyan:   'text-accent-cyan',
-    purple: 'text-accent-purple',
-    rose:   'text-accent-rose',
-    green:  'text-emerald-400',
-    blue:   'text-blue-400',
-    gray:   'text-gray-400',
-    brand:  'text-brand-400',
-  };
-  const tierBgMap: Record<TierColor, string> = {
-    amber:  'bg-accent-amber/20',
-    slate:  'bg-slate-400/20',
-    yellow: 'bg-yellow-400/20',
-    cyan:   'bg-accent-cyan/20',
-    purple: 'bg-accent-purple/20',
-    rose:   'bg-accent-rose/20',
-    green:  'bg-emerald-400/20',
-    blue:   'bg-blue-400/20',
-    gray:   'bg-gray-400/20',
-    brand:  'bg-brand-400/20',
-  };
-  const tierBarMap: Record<TierColor, string> = {
-    amber:  'bg-accent-amber',
-    slate:  'bg-slate-400',
-    yellow: 'bg-yellow-400',
-    cyan:   'bg-accent-cyan',
-    purple: 'bg-accent-purple',
-    rose:   'bg-accent-rose',
-    green:  'bg-emerald-400',
-    blue:   'bg-blue-400',
-    gray:   'bg-gray-400',
-    brand:  'bg-brand-400',
-  };
-
-  const barColor: string = nextTier ? tierBarMap[nextTier.color] : 'bg-brand-400';
+  const activeTier = highestReached >= 0 ? tiers[highestReached] : null;
+  const nextTier   = highestReached < tiers.length - 1 ? tiers[highestReached + 1] : null;
+  const progress   = nextTier ? Math.min(100, (downlineStaked / nextTier.minTeamStaked) * 100) : 100;
+  const barColor   = nextTier ? TIER_BAR[nextTier.color] : 'bg-brand-400';
   const progressStyle: React.CSSProperties = { width: `${progress}%` };
+
+  // undefined = the claim records failed to load (RPC hiccup). Never offer Claim
+  // then: an already-claimed tier would look unclaimed and the tx would just fail.
+  const statusKnown = claimedTiers !== undefined;
+  // v5.2: no "own stake ≥ reward" rule. A new claim only needs SOME active stake
+  // of your own (any amount); collecting a remainder needs nothing.
+  const hasStake = ownStaked > 0;
+  const claimable = statusKnown
+    ? tiers.map((_, i) => i).filter(i =>
+        (reached(i) && !claimed(i)) || (claimed(i) && owed(i) > 0))
+    : [];
+  const claimedTotal = teamTargetPaidTotal(teamRewardClaims);
+  const needsOwnStake = !hasStake && claimable.some(i => !claimed(i));
 
   return (
     <div className="glass-card bg-linear-to-br from-brand-500/5 to-accent-purple/5 border border-brand-500/10">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between mb-4 gap-3">
         <div>
-          <h3 className="font-display font-semibold text-lg">Team Target Bonus</h3>
+          <h3 className="font-display font-semibold text-lg">Team Target Reward</h3>
           <p className="text-text-muted text-xs mt-0.5">
-            Extra rewards based on your total team's staked FBiT
+            Reach a team target → get a one-time FBiT reward sent straight to your wallet
           </p>
         </div>
         {activeTier ? (
-          <div className={`px-3 py-1.5 rounded-xl text-xs font-display font-bold border ${tierBgMap[activeTier.color]} ${tierColorMap[activeTier.color]} border-current/20`}>
-            {activeTier.label} · +{onChainBonusBps !== undefined ? (onChainBonusBps / 100).toFixed(1) : activeTier.bonusPercentage}%
+          <div className={`px-3 py-1.5 rounded-xl text-xs font-display font-bold border shrink-0 ${TIER_BG[activeTier.color]} ${TIER_TEXT[activeTier.color]} border-current/20`}>
+            {activeTier.label}
           </div>
         ) : (
-          <div className="px-3 py-1.5 rounded-xl text-xs font-display font-medium bg-surface-800/60 text-text-muted border border-white/5">
+          <div className="px-3 py-1.5 rounded-xl text-xs font-display font-medium shrink-0 bg-surface-800/60 text-text-muted border border-white/5">
             No Tier Yet
           </div>
         )}
       </div>
 
       {/* Stats row */}
-      <div className="grid grid-cols-2 gap-3 mb-4">
+      <div className="grid grid-cols-3 gap-3 mb-4">
         <div className="rounded-xl bg-surface-800/40 border border-white/5 p-3">
           <p className="text-text-muted text-xs font-display uppercase tracking-wider mb-1">Team Staked</p>
-          <p className="font-display font-bold text-lg">{formatNumber(teamTotalStaked)}</p>
+          <p className="font-display font-bold text-lg">{formatNumber(downlineStaked)}</p>
           <p className="text-text-secondary text-xs mt-0.5">
-            FBiT total <UsdValue amount={teamTotalStaked} priceUsd={priceUsd} />
+            FBiT <UsdValue amount={downlineStaked} priceUsd={priceUsd} />
           </p>
         </div>
         <div className="rounded-xl bg-surface-800/40 border border-white/5 p-3">
@@ -765,66 +842,110 @@ function TeamTargetBonusCard({ teamTotalStaked, teamSize, onChainBonusBps, liveT
           <p className="font-display font-bold text-lg">{formatNumber(teamSize, 0)}</p>
           <p className="text-text-secondary text-xs mt-0.5">Members</p>
         </div>
+        <div className="rounded-xl bg-surface-800/40 border border-white/5 p-3">
+          <p className="text-text-muted text-xs font-display uppercase tracking-wider mb-1">Received</p>
+          <p className="font-display font-bold text-lg text-emerald-400">{formatNumber(claimedTotal)}</p>
+          <p className="text-text-secondary text-xs mt-0.5">
+            FBiT <UsdValue amount={claimedTotal} priceUsd={priceUsd} />
+          </p>
+        </div>
       </div>
+
+      <p className="text-text-muted text-[11px] mb-4 leading-relaxed">
+        Team Staked counts your downline&apos;s stake up to 10 levels deep — your own stake is not included.
+        Each tier pays its reward once: target × tier % (e.g. {formatNumber(tiers[0].minTeamStaked)} × {tiers[0].bonusPercentage}% = {formatNumber(teamTargetRewardAmount(tiers[0]))} FBiT).
+        Any active stake of your own is enough to claim. At most {TEAM_REWARD_WINDOW_PERCENT}% of the
+        reward pool is paid out every {TEAM_REWARD_WINDOW_DAYS} days — if the budget runs short, the rest stays reserved
+        for you and can be collected with &quot;Claim remaining&quot; in a later window.
+      </p>
 
       {/* Progress to next tier */}
       {nextTier && (
         <div className="mb-4">
           <div className="flex items-center justify-between text-xs font-display mb-1.5">
             <span className="text-text-muted">Progress to {nextTier.label}</span>
-            <span className={`font-mono ${tierColorMap[nextTier.color]}`}>
-              {formatNumber(teamTotalStaked)} / {formatNumber(nextTier.minTeamStaked)} FBiT
+            <span className={`font-mono ${TIER_TEXT[nextTier.color]}`}>
+              {formatNumber(downlineStaked)} / {formatNumber(nextTier.minTeamStaked)} FBiT
             </span>
           </div>
-          <div className="flex justify-end">
-            <UsdValue amount={teamTotalStaked} priceUsd={priceUsd} className="text-[10px]" />
-          </div>
           <div className="h-2 rounded-full bg-surface-800 overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-              style={progressStyle}
-            />
+            <div className={`h-full rounded-full transition-all duration-500 ${barColor}`} style={progressStyle} />
           </div>
           <p className="text-text-muted text-xs mt-1">
-            Reach {nextTier.label} for <span className={`font-semibold ${tierColorMap[nextTier.color]}`}>+{nextTier.bonusPercentage}%</span> bonus on every reward
+            Reach {nextTier.label} to receive{' '}
+            <span className={`font-semibold ${TIER_TEXT[nextTier.color]}`}>{formatNumber(teamTargetRewardAmount(nextTier))} FBiT</span>{' '}
+            directly
           </p>
         </div>
       )}
 
-      {/* Auto-apply note */}
-      {activeTier && (
-        <div className="mb-4 px-3 py-2 rounded-xl bg-brand-500/5 border border-brand-500/10 flex items-center gap-2 text-xs text-text-muted">
-          <span className="text-brand-400">✓</span>
-          <span>
-            Your <span className="text-brand-400 font-medium">
-              {activeTier.label} +{onChainBonusBps !== undefined ? (onChainBonusBps / 100).toFixed(1) : activeTier.bonusPercentage}%
-            </span> team bonus is applied automatically on every reward claim — no extra step needed.
-            {onChainBonusBps !== undefined && (
-              <span className="text-text-muted"> (verified on-chain)</span>
-            )}
-          </span>
+      {/* Claim banner */}
+      {claimable.length > 0 && (
+        <div className="mb-4 px-3 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs">
+          {needsOwnStake ? (
+            <span className="text-accent-amber">You reached a target! Keep an active stake of your own (any amount) to claim it.</span>
+          ) : (
+            <span className="text-emerald-400 font-medium">🎯 You have {claimable.length} reward{claimable.length > 1 ? 's' : ''} ready to claim below.</span>
+          )}
         </div>
       )}
 
-      {/* All 10 tiers grid */}
-      <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
-        {tiers.map((tier) => {
-          const isActive  = activeTierIndex >= tier.tier - 1;
-          const isCurrent = activeTierIndex === tier.tier - 1;
+      {/* All tiers */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        {tiers.map((tier, i) => {
+          const isClaimed = claimed(i);
+          const isReached = reached(i);
+          const key = `team-tier-${i}`;
+          const amount = teamTargetRewardAmount(tier);
+          const rec = record(i);
+          const remaining = owed(i);
+          const fullyPaid = isClaimed && remaining <= 0;
+          const partlyPaid = isClaimed && remaining > 0;
           return (
             <div
               key={tier.tier}
-              title={`${tier.label}: ${formatNumber(tier.minTeamStaked)} FBiT → +${tier.bonusPercentage}%`}
-              className={`rounded-lg p-1.5 text-center border transition-all ${
-                isCurrent
-                  ? `${tierBgMap[tier.color]} ${tierColorMap[tier.color]} border-current/30`
-                  : isActive
-                  ? 'bg-surface-800/60 border-white/10 text-text-secondary'
-                  : 'bg-surface-800/30 border-white/5 text-text-muted opacity-50'
+              className={`rounded-lg p-2 text-center border transition-all ${
+                isClaimed
+                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                  : isReached
+                  ? `${TIER_BG[tier.color]} ${TIER_TEXT[tier.color]} border-current/30`
+                  : 'bg-surface-800/30 border-white/5 text-text-muted opacity-60'
               }`}
             >
-              <p className="text-[9px] font-display font-bold leading-tight">{tier.label}</p>
-              <p className="text-[10px] font-mono font-semibold mt-0.5">+{tier.bonusPercentage}%</p>
+              <p className="text-[10px] font-display font-bold leading-tight">{tier.label}</p>
+              <p className="text-[9px] text-text-muted mt-0.5">{formatNumber(tier.minTeamStaked)} team</p>
+              <p className="text-[11px] font-mono font-semibold mt-0.5">{formatNumber(amount)} FBiT</p>
+              {fullyPaid ? (
+                <p className="text-[10px] font-display mt-1">✓ Received</p>
+              ) : partlyPaid ? (
+                <>
+                  <p className="text-[9px] text-text-muted mt-0.5">
+                    Paid {formatNumber(rec?.paid ?? 0)} / {formatNumber(rec?.amount ?? amount)}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={!!loading[key]}
+                    onClick={() => onClaim(i, tier.label, 'remainder')}
+                    className="mt-1 w-full px-2 py-1 rounded-md text-[10px] font-display font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30 hover:bg-amber-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {loading[key] ? 'Claiming…' : 'Claim remaining'}
+                  </button>
+                </>
+              ) : isReached ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={!hasStake || !statusKnown || !!loading[key]}
+                    onClick={() => onClaim(i, tier.label, 'claim')}
+                    className="mt-1 w-full px-2 py-1 rounded-md text-[10px] font-display font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {loading[key] ? 'Claiming…' : statusKnown ? 'Claim' : 'Checking…'}
+                  </button>
+                  {statusKnown && !hasStake && <p className="text-[9px] text-accent-amber mt-0.5">Stake any amount to claim</p>}
+                </>
+              ) : (
+                <p className="text-[10px] mt-1">{tier.bonusPercentage}% of target</p>
+              )}
             </div>
           );
         })}

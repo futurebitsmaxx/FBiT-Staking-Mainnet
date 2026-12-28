@@ -12,7 +12,7 @@ import {
   getTeamTargetTier,
   getNextTeamTargetTier,
 } from '@/lib/utils';
-import { REFERRAL_LEVELS, CLAIM_REFERRAL_LEVELS, TEAM_TARGET_TIERS } from '@/types';
+import { REFERRAL_LEVELS, CLAIM_REFERRAL_LEVELS, TEAM_TARGET_TIERS, teamTargetRewardAmount, teamTargetRewardsTotal } from '@/types';
 import { getExplorerTxUrl } from '@/lib/config';
 import UsdValue from '@/components/ui/UsdValue';
 import { useTokenPrice } from '@/hooks/useTokenPrice';
@@ -169,10 +169,10 @@ export default function ReferralPanel() {
   const walletData      = getWalletData();
   const referralInfo    = walletData?.referralInfo;
   const userAccount     = walletData?.userAccount;
-  // Same depth-cap bug as team_size: on-chain team_total_staked only propagates
-  // up the nearest 10 ancestors from each staker, so it undercounts for deeper
-  // networks — use the full-depth BFS sum for Team Target Bonus tier math.
-  const teamTotalStaked = Math.max(userAccount?.teamTotalStaked ?? 0, referralInfo?.fullNetworkTotalStaked ?? 0);
+  // Team Target Reward uses ONLY the on-chain downline stake (own stake excluded,
+  // up to 10 levels) — exactly what the contract checks before paying a tier, so
+  // this panel never shows a tier as reached that cannot actually be claimed.
+  const teamTotalStaked = userAccount?.downlineStaked ?? 0;
   const teamSizeVal     = userAccount?.teamSize ?? 0;
 
   // Detect new referrals
@@ -538,7 +538,7 @@ export default function ReferralPanel() {
                 : 'text-text-muted hover:text-text-secondary'
             }`}
           >
-            {tab === 'team' ? 'Team Bonus' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+            {tab === 'team' ? 'Team Target' : tab.charAt(0).toUpperCase() + tab.slice(1)}
           </button>
         ))}
       </div>
@@ -672,8 +672,8 @@ export default function ReferralPanel() {
             {currentTier && (
               <div className="mt-4 pt-4 border-t border-white/5 flex items-center justify-between">
                 <div>
-                  <p className="text-xs text-text-muted">Active Team Bonus</p>
-                  <p className="font-display font-bold text-brand-400">+{currentTier.bonusPercentage}% ({currentTier.label})</p>
+                  <p className="text-xs text-text-muted">Team Target Reached</p>
+                  <p className="font-display font-bold text-brand-400">{currentTier.label} · {formatNumber(teamTargetRewardAmount(currentTier))} FBiT reward</p>
                 </div>
                 <button type="button" onClick={() => setActiveView('team')} className="text-xs text-text-muted hover:text-text-secondary font-display transition-colors">
                   View tiers →
@@ -799,7 +799,7 @@ export default function ReferralPanel() {
               <div>
                 <p className="text-text-muted text-xs font-display uppercase tracking-wider mb-1">Your Current Tier</p>
                 {currentTier ? (
-                  <p className="font-display font-bold text-xl gradient-text">{currentTier.label} — +{currentTier.bonusPercentage}% Bonus</p>
+                  <p className="font-display font-bold text-xl gradient-text">{currentTier.label} — {formatNumber(teamTargetRewardAmount(currentTier))} FBiT Reward</p>
                 ) : (
                   <p className="font-display font-bold text-xl text-text-secondary">No Tier Yet</p>
                 )}
@@ -818,7 +818,7 @@ export default function ReferralPanel() {
             {nextTier && (
               <div className="mt-4 pt-4 border-t border-white/5">
                 <p className="text-text-muted text-xs mb-2">
-                  Progress to <span className="text-brand-400 font-medium">{nextTier.label} (+{nextTier.bonusPercentage}%)</span>
+                  Progress to <span className="text-brand-400 font-medium">{nextTier.label} ({formatNumber(teamTargetRewardAmount(nextTier))} FBiT)</span>
                 </p>
                 <div className="grid grid-cols-1 gap-3">
                   {[{ label: 'Team Staked', cur: teamTotalStaked, max: nextTier.minTeamStaked }].map(({ label, cur, max }) => (
@@ -838,9 +838,13 @@ export default function ReferralPanel() {
           </div>
 
           <div className="glass-card">
-            <h3 className="font-display font-semibold mb-4">10-Tier Team Target Bonus</h3>
+            <h3 className="font-display font-semibold mb-4">10-Tier Team Target Reward</h3>
             <p className="text-text-muted text-xs mb-4">
-              Grow your team's total staked FBiT to unlock a permanent bonus applied on top of every staking reward claim.
+              Grow your team&apos;s staked FBiT (your downline up to 10 levels deep — your own stake is not counted).
+              Every tier you reach pays a one-time FBiT reward straight to your wallet: target × tier %.
+              Claim it once per tier from the Team Target Reward card on your Dashboard (any active stake of your
+              own is enough). Payouts are capped at 5% of the reward pool per 30 days; any shortfall stays
+              reserved for you and can be collected later with &quot;Claim remaining&quot;.
             </p>
             <div className="space-y-3">
               {activeTierList.map((tier) => {
@@ -872,21 +876,21 @@ export default function ReferralPanel() {
                           {isActive   && <span className="text-xs text-brand-400 font-normal">(Active)</span>}
                           {isUnlocked && !isActive && <span className="text-xs text-text-muted">✓</span>}
                         </p>
-                        <p className="text-text-muted text-xs mt-0.5">{formatNumber(tier.minTeamStaked)} FBiT staked</p>
+                        <p className="text-text-muted text-xs mt-0.5">{formatNumber(tier.minTeamStaked)} FBiT team staked</p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className={`font-display font-bold text-lg ${isUnlocked ? 'text-brand-400' : 'text-text-muted'}`}>+{tier.bonusPercentage}%</p>
-                      <p className="text-text-muted text-xs">bonus</p>
+                      <p className={`font-display font-bold text-lg ${isUnlocked ? 'text-brand-400' : 'text-text-muted'}`}>{formatNumber(teamTargetRewardAmount(tier))} FBiT</p>
+                      <p className="text-text-muted text-xs">{tier.bonusPercentage}% of target · one-time</p>
                     </div>
                   </div>
                 );
               })}
             </div>
             <div className="mt-4 pt-4 border-t border-white/5 flex justify-between text-sm">
-              <span className="text-text-muted">Max bonus ({activeTierList[activeTierList.length - 1]?.label ?? 'Titan'})</span>
+              <span className="text-text-muted">All 10 tiers combined</span>
               <span className="font-mono text-brand-400 font-bold">
-                +{activeTierList[activeTierList.length - 1]?.bonusPercentage ?? 10}%
+                {formatNumber(teamTargetRewardsTotal(activeTierList))} FBiT
               </span>
             </div>
           </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { containsWalletSecret, SECRET_WARNING } from '@/lib/secretGuard';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -26,6 +27,13 @@ export default function SupportChat() {
   const send = async () => {
     const text = input.trim();
     if (!text || loading) return;
+
+    // Never transmit a seed phrase / private key, not even to our own server.
+    if (containsWalletSecret(text)) {
+      setInput('');
+      setMessages(m => [...m, { role: 'assistant', content: SECRET_WARNING }]);
+      return;
+    }
 
     const next = [...messages, { role: 'user' as const, content: text }];
     setMessages(next);

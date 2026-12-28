@@ -10,7 +10,7 @@ import { formatNumber } from '@/lib/utils';
 import { sanitizeErrorMessage } from '@/lib/security';
 import UsdValue from '@/components/ui/UsdValue';
 import { useTokenPrice } from '@/hooks/useTokenPrice';
-import type { TxRecord } from '@/types';
+import { teamTargetPaidTotal, type TxRecord } from '@/types';
 
 // ─── Filter types ──────────────────────────────────────────────────────────────
 type FilterType = 'all' | 'stake' | 'unstake' | 'claim' | 'compound' | 'referral' | 'team_bonus' | 'admin';
@@ -22,7 +22,7 @@ const FILTERS: { id: FilterType; label: string; icon: string }[] = [
   { id: 'claim',      label: 'Claim',       icon: '↑' },
   { id: 'compound',   label: 'Compound',    icon: '↻' },
   { id: 'referral',   label: 'Referral',    icon: '◎' },
-  { id: 'team_bonus', label: 'Team Bonus',  icon: '⬡' },
+  { id: 'team_bonus', label: 'Team Target', icon: '⬡' },
   { id: 'admin',      label: 'Admin',       icon: '⚙' },
 ];
 
@@ -44,7 +44,7 @@ function typeLabel(type: string): string {
     claim:      'Claimed',
     compound:   'Compounded',
     referral:   'Referral Reward',
-    team_bonus: 'Team Bonus',
+    team_bonus: 'Team Target Reward',
     admin:      'Admin',
   }[type] ?? type;
 }
@@ -236,14 +236,13 @@ export default function HistoryPanel() {
 
   const totalReferral = transactions.filter(t => t.type === 'referral').reduce((a, t) => a + t.amount, 0);
 
-  // Team Bonus: on Solana it is baked into claim/compound — no separate tx type.
-  // Show amount ≈ totalRewardsEarned × current_tier_bonus_bps / (10000 + bonus_bps) as approximation.
-  const tierBonusBps  = walletData?.userAccount?.currentTierBonusBps ?? 0;
-  const solanaTeamBonusEstimate = tierBonusBps > 0 && onChainTotalRewards > 0
-    ? onChainTotalRewards * tierBonusBps / (10000 + tierBonusBps)
-    : 0;
-  const totalTeamBonus = isSolana
-    ? solanaTeamBonusEstimate
+  // Team Target Reward: one-time direct FBiT payouts per tier. The exact total is
+  // read from the on-chain claim records (`paid` field: what actually reached
+  // the wallet, partial payouts included), so it is correct even if local tx
+  // history is incomplete.
+  const teamClaims = walletData?.userAccount?.teamRewardClaims;
+  const totalTeamBonus = teamClaims
+    ? teamTargetPaidTotal(teamClaims)
     : transactions.filter(t => t.type === 'team_bonus').reduce((a, t) => a + t.amount, 0);
 
   // Count per type for badges
@@ -332,7 +331,7 @@ export default function HistoryPanel() {
         <SummaryCard label="Total Claimed"   value={formatNumber(totalClaimed, 8)}   sub={<>{isSolana ? 'FBiT sent to wallet' : 'FBiT rewards claimed'} <UsdValue amount={totalClaimed} priceUsd={fbitPriceUsd} /></>}  color="text-accent-cyan" />
         <SummaryCard label="Total Compound"  value={formatNumber(totalCompound, 8)}  sub={<>{isSolana ? 'FBiT auto-restaked' : 'FBiT re-staked'} <UsdValue amount={totalCompound} priceUsd={fbitPriceUsd} /></>}         color="text-accent-purple" />
         <SummaryCard label="Referral Earned" value={formatNumber(onChainReferralEarned, 8)} sub={<>FBiT from referrals <UsdValue amount={onChainReferralEarned} priceUsd={fbitPriceUsd} /></>}                                 color="text-accent-amber" />
-        <SummaryCard label="Team Bonus"      value={tierBonusBps > 0 && isSolana ? `~${formatNumber(totalTeamBonus, 4)}` : formatNumber(totalTeamBonus, 8)} sub={<>{isSolana && tierBonusBps > 0 ? `Auto-applied (+${(tierBonusBps / 100).toFixed(1)}%)` : 'FBiT bonus rewards'} <UsdValue amount={totalTeamBonus} priceUsd={fbitPriceUsd} /></>} color="text-emerald-400" />
+        <SummaryCard label="Team Target"     value={formatNumber(totalTeamBonus, 4)} sub={<>FBiT target rewards received <UsdValue amount={totalTeamBonus} priceUsd={fbitPriceUsd} /></>} color="text-emerald-400" />
       </div>
 
       {/* Platform snapshot */}

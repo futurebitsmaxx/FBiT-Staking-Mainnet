@@ -23,12 +23,20 @@ web/.env.local
 web/.env.testnet
 web/.env.mainnet
 
+# Any env variant (.env.production, .env.development, …) — only examples are committed
+.env*
+!.env*.example
+
 # Solana keypair files (contain private keys)
 *.json.key
 id.json
+id.json.*
 *-keypair.json
+*keypair*.json
 deploy-keypair.json
 contracts/solana/wallet.json
+*.pem
+*.key
 
 # Logs
 npm-debug.log*

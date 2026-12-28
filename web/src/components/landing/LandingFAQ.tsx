@@ -40,7 +40,7 @@ const FAQS = [
   },
   {
     q: 'What can FBiT be used for?',
-    a: 'FBiT can be staked for dynamic PoS rewards, used to earn two-layer referral income and Team Target Bonuses, deposited as single-sided SOL liquidity to earn trading fees, or simply held and traded on Solana DEXs — with a governance role planned as the protocol matures.',
+    a: 'FBiT can be staked for dynamic PoS rewards, used to earn two-layer referral income and one-time Team Target Rewards, deposited as single-sided SOL liquidity to earn trading fees, or simply held and traded on Solana DEXs — with a governance role planned as the protocol matures.',
   },
 ];
 

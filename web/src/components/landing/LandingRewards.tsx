@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Reveal from './Reveal';
-import { REFERRAL_LEVELS, CLAIM_REFERRAL_LEVELS, TEAM_TARGET_TIERS, type TeamTargetTier } from '@/types';
+import { REFERRAL_LEVELS, CLAIM_REFERRAL_LEVELS, TEAM_TARGET_TIERS, teamTargetRewardAmount, type TeamTargetTier } from '@/types';
 import { formatNumber } from '@/lib/utils';
 
 type TierColor = TeamTargetTier['color'];
@@ -40,7 +40,7 @@ export default function LandingRewards() {
     <section id="rewards" className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
       <Reveal>
         <div className="text-center mb-10">
-          <h2 className="text-gradient font-display font-extrabold text-3xl sm:text-4xl mb-2">Referrals & Team Bonus</h2>
+          <h2 className="text-gradient font-display font-extrabold text-3xl sm:text-4xl mb-2">Referrals & Team Target Rewards</h2>
           <p className="text-text-muted text-sm sm:text-base max-w-xl mx-auto">
             Three extra reward layers on top of base staking APY — all calculated and paid automatically on-chain, no manual claiming.
           </p>
@@ -116,32 +116,32 @@ export default function LandingRewards() {
           </div>
         </Reveal>
 
-        {/* ── Team Target Bonus ── */}
+        {/* ── Team Target Reward ── */}
         <Reveal delay={170}>
           <div className="glass-card h-full">
             <div className="flex items-center justify-between mb-1">
-              <h3 className="font-display font-semibold text-lg">Team Target Bonus</h3>
+              <h3 className="font-display font-semibold text-lg">Team Target Reward</h3>
               <span className="px-2.5 py-1 rounded-full text-xs font-display font-bold bg-accent-amber/15 text-accent-amber border border-accent-amber/30">
-                up to +10% APY
+                direct FBiT
               </span>
             </div>
             <p className="text-text-muted text-xs mb-5 leading-relaxed">
-              Grow your entire downline's total staked amount (all 10 levels combined) to unlock progressively
-              higher bonus tiers — applied automatically on top of your base APY on every claim.
+              Grow your downline&apos;s staked FBiT (10 levels deep, your own stake not counted). Every target you
+              reach pays a one-time reward straight to your wallet — target × tier %, e.g. 100,000 × 1% = 1,000 FBiT.
             </p>
 
             <div className="grid grid-cols-5 gap-1.5">
               {TEAM_TARGET_TIERS.map((tier) => (
                 <div
                   key={tier.tier}
-                  title={`${tier.label}: ${formatNumber(tier.minTeamStaked)} FBiT team stake → +${tier.bonusPercentage}%`}
+                  title={`${tier.label}: ${formatNumber(tier.minTeamStaked)} FBiT team stake → ${formatNumber(teamTargetRewardAmount(tier))} FBiT`}
                   className={`rounded-lg p-2 text-center border ${tierBgMap[tier.color]}`}
                 >
                   <p className={`text-[9px] font-display font-bold leading-tight ${tierColorMap[tier.color]}`}>
                     {tier.label}
                   </p>
                   <p className="text-[10px] font-mono font-semibold mt-1 text-text-primary">
-                    +{tier.bonusPercentage}%
+                    {formatNumber(teamTargetRewardAmount(tier))}
                   </p>
                   <p className="text-[8px] font-mono text-text-muted mt-0.5 leading-none">
                     {formatNumber(tier.minTeamStaked)}

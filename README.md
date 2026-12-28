@@ -1,6 +1,6 @@
 # FBiT Staking — Solana DApp
 
-A production-ready, decentralized staking platform for the **FBiT token** on **Solana**. The platform implements Proof-of-Stake (PoS) APY, a 10-level referral commission system, a Team Target Bonus program, a deflationary burn mechanism, and an automated emission reserve — all governed by an on-chain Anchor smart contract.
+A production-ready, decentralized staking platform for the **FBiT token** on **Solana**. The platform implements Proof-of-Stake (PoS) APY, a 10-level referral commission system, one-time Team Target Rewards, a deflationary burn mechanism, and an automated emission reserve — all governed by an on-chain Anchor smart contract.
 
 **Live Demo:** [https://futurebit.in](https://futurebit.in)
 
@@ -12,7 +12,7 @@ A production-ready, decentralized staking platform for the **FBiT token** on **S
 2. [How It Works — Complete Flow](#2-how-it-works--complete-flow)
 3. [Reward & Fee System](#3-reward--fee-system)
 4. [10-Level Referral System](#4-10-level-referral-system)
-5. [Team Target Bonus](#5-team-target-bonus)
+5. [Team Target Rewards](#5-team-target-rewards)
 6. [Burn & PoS Emission System](#6-burn--pos-emission-system)
 7. [Ownership Renouncement](#7-ownership-renouncement)
 8. [Admin Panel](#8-admin-panel)
@@ -43,9 +43,9 @@ FBiT Staking is a fully on-chain staking DApp where users lock FBiT tokens for *
 | Referral Levels | 10 levels deep (one-time, on stake) |
 | Referral Total | 17.75% distributed across all 10 levels on stake (live on-chain config, confirmed current; contract's compile-time default is 30% and only applies if this is ever unset) |
 | Claim Referral (v2.7) | A *separate* recurring referral layer paid on every claim/compound — levels 1-5 only, 3%/2.5%/2%/1.5%/1% (10% max), carved out of that claim's own after-fee amount, not the pool — see Section 3 |
-| Team Bonus | Up to +10% on top of staking rewards |
+| Team Target Rewards | One-time FBiT payout per tier (1%–5% of the tier target), downline stake only, each tier paid once |
 | Network | Solana Mainnet |
-| Platform Fee | 0.25% on all operations, routed to `feeRecipient` now that ownership is renounced (see Section 3) |
+| Platform Fee | 0.01% on all operations (cut from 0.25% in v5.1), routed to `feeRecipient` now that ownership is renounced (see Section 3) |
 | AI Support Chat | Claude-powered widget answering platform FAQs (`/api/support-chat`) |
 
 ---
@@ -60,7 +60,7 @@ Before staking, a user can click a referral link (`?ref=<address>`). This stores
 
 ### Step 3 — Stake FBiT Tokens
 1. User enters an amount of FBiT tokens.
-2. Smart contract deducts a **0.25% platform fee** (routed to `feeRecipient`, the former admin's address — ownership is already renounced on this deployment, see Section 7).
+2. Smart contract deducts a **0.01% platform fee** (routed to `feeRecipient`, the former admin's address — ownership is already renounced on this deployment, see Section 7).
 3. Remaining tokens are locked for **30 days**.
 4. The contract records the effective APY at stake time for display.
 5. The referral chain (up to 10 levels) immediately receives commissions from the reward pool.
@@ -92,23 +92,23 @@ In both cases, the burn mechanism applies (see Section 3).
 
 ### Step 6 — Unstake After 30 Days
 Once the lock period expires, the user calls Unstake. The contract:
-1. Deducts the same 0.25% fee from the principal (this applies whether ownership is renounced or not — it just routes to `feeRecipient` post-renouncement instead of the admin wallet, see Section 3).
+1. Deducts the same 0.01% fee from the principal (this applies whether ownership is renounced or not — it just routes to `feeRecipient` post-renouncement instead of the admin wallet, see Section 3).
 2. Transfers the remaining principal back to the user.
 
 ---
 
 ## 3. Reward & Fee System
 
-The 0.25% platform fee applies identically on **every** operation (stake, claim, compound, unstake) whether ownership is renounced or not — renouncing only changes *where* it's sent (see below). There is no separate, larger fee that appears after renouncement — an earlier design had one (a 25%-of-gross cut funded from the pool), but it was simplified away in v2.1 in favor of just keeping the platform fee flowing, permanently, to whichever address is entitled to it.
+The 0.01% platform fee (`PLATFORM_FEE_BPS = 1`, cut from 0.25% in v5.1) applies identically on **every** operation (stake, claim, compound, unstake) whether ownership is renounced or not — renouncing only changes *where* it's sent (see below). There is no separate, larger fee that appears after renouncement — an earlier design had one (a 25%-of-gross cut funded from the pool), but it was simplified away in v2.1 in favor of just keeping the platform fee flowing, permanently, to whichever address is entitled to it.
 
-Burn and the new claim-referral layer (v2.7) only apply to **claim** and **compound** — stake and unstake only ever pay the 0.25% fee.
+Burn and the new claim-referral layer (v2.7) only apply to **claim** and **compound** — stake and unstake only ever pay the 0.01% fee.
 
 ```
 Claim / Compound Gross Reward (R)
     │
-    ├─ 0.25% Platform Fee  ───────→ Admin wallet (pre-renounce) / feeRecipient (post-renounce)
+    ├─ 0.01% Platform Fee  ───────→ Admin wallet (pre-renounce) / feeRecipient (post-renounce)
     │
-    └─ 99.75% After Fee (A)
+    └─ 99.99% After Fee (A)
             │
             ├─ 5% Base Burn (A × 5%)  ─────────────────→ Burned on-chain 🔥
             │
@@ -122,12 +122,8 @@ Claim / Compound Gross Reward (R)
 
 > **Note:** Ownership on this deployment **has already been renounced** — the platform fee that used to go to the admin wallet now flows permanently to `feeRecipient` (the former admin's address, frozen in at the moment of renouncing) on every operation. It is not a separate pool-funded income stream — it's the exact same fee, just re-routed. The claim-referral layer (see [Section 4](#4-10-level-referral-system)) is entirely separate from this fee and from the one-time stake-time referral — it's carved out of the claiming user's own after-fee reward, never drawn from the pool beyond what that claim already costs it.
 
-### Team Bonus
-If the user qualifies for a Team Target Tier (see Section 5), the bonus is added on top of the gross reward before any deductions:
-
-```
-totalGross = grossReward + teamBonus
-```
+### Team Target Rewards
+Team Target Rewards are no longer added to claims as extra APY. Since v5.0 they are a separate, one-time FBiT payout per tier, claimed from the Dashboard (see Section 5).
 
 ---
 
@@ -174,24 +170,30 @@ https://yourdomain.com/?ref=<wallet_address>
 
 ---
 
-## 5. Team Target Bonus
+## 5. Team Target Rewards
 
-On top of base staking rewards, users who build large teams earn an additional bonus multiplier. The bonus is based on the **total FBiT staked by all downline members** (up to 10 referral levels deep):
+Users who build a team earn a **one-time FBiT reward for each tier** they reach. Since contract v5.2 the rules are:
 
-| Tier | Label | Min Team Staked | Bonus |
-|------|-------|----------------|-------|
-| 1 | Bronze | 50,000 FBiT | +2% |
-| 2 | Silver | 100,000 FBiT | +3% |
-| 3 | Gold | 250,000 FBiT | +4% |
-| 4 | Platinum | 500,000 FBiT | +5% |
-| 5 | Diamond | 1,000,000 FBiT | +6% |
-| 6 | Ruby | 2,500,000 FBiT | +7% |
-| 7 | Emerald | 5,000,000 FBiT | +7.5% |
-| 8 | Sapphire | 10,000,000 FBiT | +8.5% |
-| 9 | Obsidian | 20,000,000 FBiT | +9% |
-| 10 | Titan | 100,000,000 FBiT | +10% |
+- **Downline stake only.** Team stake = total FBiT staked by your downline (up to 10 referral levels). Your own stake is **not** counted.
+- **Each tier pays once.** An on-chain record (`["team_reward", owner, tier]`) is created when a tier is claimed, so it can never be claimed again.
+- **Any active stake of your own is enough to claim.** The old "own stake ≥ reward" rule was removed in v5.2.
+- **5% per 30 days.** At most 5% of the reward pool is paid out in Team Target Rewards in any 30-day window. If the budget is used up, you receive part now and collect the rest later with **Claim remaining** (no own-stake requirement for the remainder).
+- The tier table is fixed in the program (the admin setter is gone after renouncement).
 
-The bonus applies automatically on every claim or compound — no user action required.
+| Tier | Label | Team Target (downline stake) | Reward % | One-time Reward |
+|------|-------|----------------|-------|-------|
+| 1 | Bronze | 100,000 FBiT | 1% | 1,000 FBiT |
+| 2 | Silver | 200,000 FBiT | 1.5% | 3,000 FBiT |
+| 3 | Gold | 500,000 FBiT | 2% | 10,000 FBiT |
+| 4 | Platinum | 1,000,000 FBiT | 2.5% | 25,000 FBiT |
+| 5 | Diamond | 2,000,000 FBiT | 3% | 60,000 FBiT |
+| 6 | Ruby | 5,000,000 FBiT | 3.5% | 175,000 FBiT |
+| 7 | Emerald | 10,000,000 FBiT | 3.75% | 375,000 FBiT |
+| 8 | Sapphire | 20,000,000 FBiT | 4.25% | 850,000 FBiT |
+| 9 | Obsidian | 40,000,000 FBiT | 4.5% | 1,800,000 FBiT |
+| 10 | Titan | 200,000,000 FBiT | 5% | 10,000,000 FBiT |
+
+Rewards are paid from the reward pool. Claim fee: 0.01%.
 
 ---
 
@@ -232,12 +234,12 @@ The admin can call **Renounce Ownership** from the Admin Panel. This is a **one-
 
 | Before Renounce | After Renounce (current state) |
 |----------------|----------------|
-| 0.25% fee on all operations → admin wallet | Same 0.25% fee → `feeRecipient` (the former admin's address, frozen in at the moment of renouncing) |
+| Platform fee on all operations → admin wallet | Same fee (now 0.01%) → `feeRecipient` (the former admin's address, frozen in at the moment of renouncing) |
 | Admin can pause/unpause, block users, etc. | No admin — every `AdminAction`-gated instruction fails permanently (there is no key that can ever sign as the zeroed authority again) |
 | Admin can fund reward pool, set rates | Cannot change any parameter, ever |
 | Admin can set annual emission | Emission rate locked forever at whatever it was set to |
 
-The former admin's address does **not** get any special extra income beyond that same 0.25% fee — it's the identical fee that always applied, just re-routed to `feeRecipient` instead of `authority` once `is_renounced` is true (see [Section 3](#3-reward--fee-system)). All of the admin's actual admin *powers* (pausing, blocking users, changing rates, funding the pool, adjusting emission) are gone permanently; only the passive fee-routing target survives.
+The former admin's address does **not** get any special extra income beyond that same platform fee (0.01% since v5.1) — it's the identical fee that always applied, just re-routed to `feeRecipient` instead of `authority` once `is_renounced` is true (see [Section 3](#3-reward--fee-system)). All of the admin's actual admin *powers* (pausing, blocking users, changing rates, funding the pool, adjusting emission) are gone permanently; only the passive fee-routing target survives.
 
 > Before renouncing, the checklist that was followed was:
 > - Deposit the full reserve allocation (`depositReserve`)
@@ -267,7 +269,7 @@ The Admin Panel is accessible only to wallet addresses whose SHA-256 hash is lis
 | Set Token Mints | Repoint the platform at a new stake/reward SPL mint (migration tool) |
 
 ### Team Target Tiers
-Admin could update all 10 Team Target Tiers on-chain — minimum team staked threshold and bonus percentage for each tier.
+Admin could update all 10 Team Target Tiers on-chain before renouncement. Since v5.2 the tier table is fixed in the program code and re-applied automatically (and by the permissionless `sync_team_tiers` instruction), so the panel shows it read-only.
 
 ### User Management (cleanup tools, not exposed in the UI)
 `block_user`, `unblock_user`, and `toggle_pause` still exist as contract instructions (see Section 9) but their controls were deliberately removed from the Admin Panel UI — they're callable directly if ever needed, just not surfaced as buttons. `void_stale_stake`, `reset_user_account`, `close_user_account`, and `close_stake_entry` are one-off cleanup instructions used during the v2.0/v2.1 migration (see Changelog) and aren't exposed in the UI either.
@@ -301,7 +303,7 @@ Admin-gated (`AdminAction`/`AdminUserAction` — all permanently disabled now th
 - `initialize` — One-time: set up the platform PDA
 - `fund_reward_pool` / `deposit_reserve` / `refund_reward_pool` — Move tokens into/out of the active pool or long-term reserve
 - `set_annual_emission` / `set_burn_bps` / `set_referral_percentages` / `set_referral_reward_rate` — Tune emission, burn, and referral parameters
-- `set_lock_period_apy` / `set_batch_apy` / `set_team_target_tier` — Tune APY and Team Target Bonus tiers
+- `set_lock_period_apy` / `set_batch_apy` / `set_team_target_tier` — Tune APY and Team Target tiers (disabled after renouncement; v5.2 tier table is fixed in code)
 - `set_token_mints` — Repoint the platform at a new stake/reward mint (used for the v2.0 migration)
 - `block_user` / `unblock_user` / `toggle_pause` — User/platform controls (contract instructions still exist; their Admin Panel UI controls were deliberately removed — see Section 8)
 - `update_user_team_stats` / `reset_user_account` / `reset_platform_stats` — Manual data-correction tools
@@ -344,7 +346,7 @@ Built with **Next.js 16** (App Router, Turbopack) + **TypeScript** + **Tailwind 
 #### `web/src/components/staking/`
 | File | Purpose |
 |------|---------|
-| `Dashboard.tsx` | Main view: Active Stakes list, Burn & PoS panel, Team Bonus panel, Transaction History |
+| `Dashboard.tsx` | Main view: Active Stakes list, Burn & PoS panel, Team Target Rewards card (Claim / Claim remaining), Transaction History |
 | `StakePanel.tsx` | Stake form: amount input, APY display, reward estimation, stake button |
 | `StakingCalculator.tsx` / `CalculatorPanel.tsx` | Claim-only vs. compound reward projection (no wallet needed) |
 
@@ -702,6 +704,16 @@ npm start
 ---
 
 ## 17. Changelog
+
+### v5.2 — December 2026
+- **Team Target Rewards reworked** (program upgrade, same Program ID). Targets doubled (Bronze 100K … Titan 200M FBiT) and reward % halved (1% … 5%), so the FBiT amount per tier is unchanged. The "own stake ≥ reward" rule was removed: any active stake of your own is enough to claim. Each tier is still paid only once, downline stake only, and at most 5% of the pool is paid per 30 days (the rest via "Claim remaining").
+- New permissionless `sync_team_tiers` instruction; the fixed tier table is also re-applied on every stake/claim. Already applied on mainnet.
+- Built as an SBPF v3 binary: mainnet (Agave 4.x, SIMD-0500) no longer accepts deploys of v0–v2 programs.
+
+### v5.1 — December 2026
+- **Platform fee cut from 0.25% to 0.01%** (`PLATFORM_FEE_BPS = 1`) on stake, claim, compound and unstake.
+- Team Target hardening: per-tier claim record, 5%-per-30-days payout window and `claim_team_target_remainder`.
+- Frontend: Polygon code removed (Solana only), RPC key rotated, swap price-impact guard, secret-leak guard, dependency updates.
 
 ### v2.10 — September 2026
 

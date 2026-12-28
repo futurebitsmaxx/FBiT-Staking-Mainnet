@@ -113,9 +113,20 @@ export async function POST(req: NextRequest) {
   // Parse the body in its own try/catch: invalid JSON is attacker-controlled
   // (a real browser client always sends well-formed JSON), so it must fail
   // toward suspicion, not fall through to the genuine-outage fail-open path below.
+  // Size checked on the real body too — Content-Length is absent with chunked uploads.
+  const MAX_BODY = 16_384;
+  if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY) {
+    return NextResponse.json<AssessResponse>(failSuspicious('oversized_body'), { status: 413 });
+  }
+
   let body: Partial<AssessRequest>;
   try {
-    body = (await req.json()) as Partial<AssessRequest>;
+    const raw = await req.text();
+    if (raw.length > MAX_BODY) {
+      return NextResponse.json<AssessResponse>(failSuspicious('oversized_body'), { status: 413 });
+    }
+    body = JSON.parse(raw) as Partial<AssessRequest>;
+    if (!body || typeof body !== 'object') throw new Error('not an object');
   } catch {
     return NextResponse.json<AssessResponse>(failSuspicious('invalid_json'), { status: 400 });
   }

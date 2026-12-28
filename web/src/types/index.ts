@@ -60,22 +60,25 @@ export const CLAIM_REFERRAL_LEVELS = [
   { level: 5, percentage: 1.00 },
 ] as const;
 
-// ===== TEAM TARGET BONUS TIERS =====
-// 10-level bonus applied on top of staking rewards based on total team staked.
-// Fallback values only — live on-chain values (Platform.teamTierMinStaked/teamTierBonusBps)
-// override these when available. Mirrors DEFAULT_TEAM_MIN_STAKED/DEFAULT_TEAM_BONUS_BPS
-// in lib.rs — Bronze starts at 50K, Titan tops out at 100M (40% of the 250M fixed supply).
+// ===== TEAM TARGET REWARD TIERS =====
+// One-time, direct FBiT reward per tier, claimed by the user once their DOWNLINE
+// stake (own stake excluded, up to 10 levels deep — what the contract tracks)
+// reaches the tier threshold: reward = minTeamStaked × bonusPercentage
+// (e.g. Bronze: 100,000 × 1% = 1,000 FBiT). See claim_team_target_reward in lib.rs.
+// Mirrors the v5.2 DEFAULT_TEAM_MIN_STAKED/DEFAULT_TEAM_BONUS_BPS in lib.rs (targets
+// doubled, % halved vs v5.1 — every tier's reward amount is unchanged). The contract
+// writes this fixed table on-chain itself, so live values should always equal these.
 export const TEAM_TARGET_TIERS = [
-  { tier: 1,  label: 'Bronze',   bonusPercentage: 2,   bonusBps: 200,  minTeamStaked: 50_000,       color: 'amber'   },
-  { tier: 2,  label: 'Silver',   bonusPercentage: 3,   bonusBps: 300,  minTeamStaked: 100_000,      color: 'slate'   },
-  { tier: 3,  label: 'Gold',     bonusPercentage: 4,   bonusBps: 400,  minTeamStaked: 250_000,      color: 'yellow'  },
-  { tier: 4,  label: 'Platinum', bonusPercentage: 5,   bonusBps: 500,  minTeamStaked: 500_000,      color: 'cyan'    },
-  { tier: 5,  label: 'Diamond',  bonusPercentage: 6,   bonusBps: 600,  minTeamStaked: 1_000_000,    color: 'purple'  },
-  { tier: 6,  label: 'Ruby',     bonusPercentage: 7,   bonusBps: 700,  minTeamStaked: 2_500_000,    color: 'rose'    },
-  { tier: 7,  label: 'Emerald',  bonusPercentage: 7.5, bonusBps: 750,  minTeamStaked: 5_000_000,    color: 'green'   },
-  { tier: 8,  label: 'Sapphire', bonusPercentage: 8.5, bonusBps: 850,  minTeamStaked: 10_000_000,   color: 'blue'    },
-  { tier: 9,  label: 'Obsidian', bonusPercentage: 9,   bonusBps: 900,  minTeamStaked: 20_000_000,   color: 'gray'    },
-  { tier: 10, label: 'Titan',    bonusPercentage: 10,  bonusBps: 1000, minTeamStaked: 100_000_000,  color: 'brand'   },
+  { tier: 1,  label: 'Bronze',   bonusPercentage: 1,    bonusBps: 100, minTeamStaked: 100_000,      color: 'amber'   },
+  { tier: 2,  label: 'Silver',   bonusPercentage: 1.5,  bonusBps: 150, minTeamStaked: 200_000,      color: 'slate'   },
+  { tier: 3,  label: 'Gold',     bonusPercentage: 2,    bonusBps: 200, minTeamStaked: 500_000,      color: 'yellow'  },
+  { tier: 4,  label: 'Platinum', bonusPercentage: 2.5,  bonusBps: 250, minTeamStaked: 1_000_000,    color: 'cyan'    },
+  { tier: 5,  label: 'Diamond',  bonusPercentage: 3,    bonusBps: 300, minTeamStaked: 2_000_000,    color: 'purple'  },
+  { tier: 6,  label: 'Ruby',     bonusPercentage: 3.5,  bonusBps: 350, minTeamStaked: 5_000_000,    color: 'rose'    },
+  { tier: 7,  label: 'Emerald',  bonusPercentage: 3.75, bonusBps: 375, minTeamStaked: 10_000_000,   color: 'green'   },
+  { tier: 8,  label: 'Sapphire', bonusPercentage: 4.25, bonusBps: 425, minTeamStaked: 20_000_000,   color: 'blue'    },
+  { tier: 9,  label: 'Obsidian', bonusPercentage: 4.5,  bonusBps: 450, minTeamStaked: 40_000_000,   color: 'gray'    },
+  { tier: 10, label: 'Titan',    bonusPercentage: 5,    bonusBps: 500, minTeamStaked: 200_000_000,  color: 'brand'   },
 ] as const;
 
 export type TeamTargetTier = typeof TEAM_TARGET_TIERS[number];
@@ -92,11 +95,46 @@ export interface UserAccount {
   referrer: string | null;
   referralCount: number;
   teamSize: number;        // total downline members (all levels)
-  teamTotalStaked: number; // total FBiT staked by entire team
+  teamTotalStaked: number; // on-chain team_total_staked = own stake + downline (up to 10 levels)
+  /** On-chain downline stake used for Team Target Reward eligibility:
+   *  teamTotalStaked − totalStaked (own stake excluded), never negative. */
+  downlineStaked: number;
   isBlocked: boolean;
   registeredAt: number;
-  /** On-chain team bonus BPS for this user (from getTeamBonusBps; optional) */
+  /** Bonus % (BPS) of the highest Team Target tier currently reached by downlineStaked. */
   currentTierBonusBps?: number;
+  /** Team Target Reward tiers (index 0-9) this wallet has already claimed. */
+  claimedTeamTiers?: boolean[];
+  /** On-chain claim records per tier (null = not claimed): entitlement + amount paid so far.
+   *  `paid < amount` means the 30-day pool budget still owes the rest. */
+  teamRewardClaims?: ({ amount: number; paid: number } | null)[];
+}
+
+/** Team Target safety rules — mirror TEAM_REWARD_WINDOW_* in lib.rs. */
+export const TEAM_REWARD_WINDOW_DAYS = 30;
+export const TEAM_REWARD_WINDOW_PERCENT = 5; // % of the reward pool per 30-day window
+
+/** Total FBiT actually received from Team Target Rewards (sum of on-chain `paid`). */
+export function teamTargetPaidTotal(claims?: ReadonlyArray<{ paid: number } | null>): number {
+  let sum = 0;
+  for (const c of claims ?? []) if (c) sum += c.paid;
+  return sum;
+}
+
+/** One-time Team Target Reward for a tier, in FBiT: threshold × bonus %. */
+export const teamTargetRewardAmount = (tier: { minTeamStaked: number; bonusBps: number }): number =>
+  (tier.minTeamStaked * tier.bonusBps) / 10_000;
+
+/** Sum of Team Target Rewards over `tiers` — all of them, or only those flagged in `onlyClaimed`. */
+export function teamTargetRewardsTotal(
+  tiers: ReadonlyArray<{ minTeamStaked: number; bonusBps: number }>,
+  onlyClaimed?: ReadonlyArray<boolean>,
+): number {
+  let sum = 0;
+  for (let i = 0; i < tiers.length; i++) {
+    if (!onlyClaimed || onlyClaimed[i]) sum += teamTargetRewardAmount(tiers[i]);
+  }
+  return sum;
 }
 
 export interface StakeEntry {
@@ -184,6 +222,13 @@ export interface PlatformStats {
   teamTiers?: Array<{ tier: number; label: string; color: string; minTeamStaked: number; bonusBps: number; bonusPercentage: number }>;
   /** Per-level referral percentages in BPS from on-chain Platform.referralPercentages. Falls back to REFERRAL_LEVELS constants when absent. */
   referralPercentages?: number[];
+  /** v5: first time the v5 program ran (unix s; 0 = not yet). Stake entries older than this are legacy. */
+  v5ActivatedAt?: number;
+  /** v5 Team Target 30-day pool budget window: start (unix s), budget and paid so far (FBiT). */
+  teamWindowStart?: number;
+  teamWindowBudget?: number;
+  teamWindowPaid?: number;
+  teamRewardsPaidTotal?: number;
 }
 
 // ===== ADMIN TYPES =====

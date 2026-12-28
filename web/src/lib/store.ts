@@ -22,6 +22,7 @@ function createEmptyWalletData(address: string): WalletData {
     referralCount: 0,
     teamSize: 0,
     teamTotalStaked: 0,
+    downlineStaked: 0,
     isBlocked: false,
     registeredAt: now,
   };

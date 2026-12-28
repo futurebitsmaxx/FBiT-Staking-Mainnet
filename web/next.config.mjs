@@ -58,6 +58,14 @@ const nextConfig = {
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+          // Enforced subset: none of these touch script/connect/frame-src, so the
+          // wallet modal, Jupiter and RPC are unaffected. They block being framed
+          // (clickjacking a signing prompt), plugin objects, <base> hijacking of
+          // relative URLs. (No upgrade-insecure-requests: HSTS already forces https
+          // in production, and it would break http://localhost development.)
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'" },
+          { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains; preload' },
+          { key: 'X-Permitted-Cross-Domain-Policies', value: 'none' },
           { key: 'Content-Security-Policy-Report-Only', value: csp },
         ],
       },

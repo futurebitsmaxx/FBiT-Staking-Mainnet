@@ -16,7 +16,7 @@
 7. [Emission & Reserve System](#7-emission--reserve-system)
 8. [Burn Mechanism](#8-burn-mechanism)
 9. [Referral Program (10-Level + Recurring Claim Layer)](#9-referral-program-10-level)
-10. [Team Bonus Tier System](#10-team-bonus-tier-system)
+10. [Team Target Rewards](#10-team-target-rewards)
 11. [Security Architecture](#11-security-architecture)
 12. [Smart Contract Addresses](#12-smart-contract-addresses)
 13. [Tokenomics](#13-tokenomics)
@@ -29,7 +29,7 @@
 
 **Future Bit (FBiT) Staking** is a decentralized staking protocol on **Solana**. The platform allows FBiT token holders to stake and earn a dynamic Annual Percentage Yield (APY), compoundable every 6 hours, ranging from **10% to 300%** based on real-time on-chain conditions.
 
-Beyond simple staking, FBiT introduces a **10-level deep one-time referral system**, a **second recurring referral layer paid on every claim/compound** (5 levels deep), and a **10-tier team bonus structure** that rewards community builders with additional on-chain bonuses. The protocol funds rewards from a long-term **on-chain emission reserve**, giving reward sustainability without centralized re-funding.
+Beyond simple staking, FBiT introduces a **10-level deep one-time referral system**, a **second recurring referral layer paid on every claim/compound** (5 levels deep), and **10-tier one-time Team Target Rewards** that pay community builders a fixed FBiT amount once per tier. The protocol funds rewards from a long-term **on-chain emission reserve**, giving reward sustainability without centralized re-funding.
 
 Key highlights:
 
@@ -37,10 +37,10 @@ Key highlights:
 - **30-day lock period** with 6-hour claim intervals
 - **10-level one-time referral rewards** totaling **17.75%** passive income, paid the moment a referral first stakes
 - **Recurring claim referral** — up to **10%** more, paid to your active upline (levels 1-5) on every single claim/compound, carved from that claim's own reward
-- **10-tier team bonus** (Bronze → Titan) up to +10% additional APY
+- **10-tier Team Target Rewards** (Bronze → Titan): one-time FBiT payout per tier, downline stake only
 - **229,830,026 FBiT reserve** funding a **12,000,000 FBiT/year** target emission (~19-year runway)
 - **Deflationary burn** — 5% base on every claim/compound, plus up to another 5% if part of the claim-referral chain above is inactive
-- **0.25% platform fee** on stake/claim/compound/unstake
+- **0.01% platform fee** on stake/claim/compound/unstake
 - **250,000,000 fixed FBiT supply** — mint authority renounced on-chain
 - Live on **Solana Mainnet** (Program ID `8AYv6AAqYxHzLxARsFRsqGSbhDuEmbnsGoLExpdcP4pp`)
 
@@ -98,7 +98,7 @@ It handles:
 - Multi-position staking (one user can hold multiple stake entries)
 - Live, real-time APY calculation at every claim/compound
 - 10-level referral reward distribution on each claim
-- Team bonus calculation and application
+- One-time Team Target Reward claims (per-tier claim record, 5%-per-30-days payout window)
 - Annual emission release from the reserve vault
 
 ### 4.2 Frontend
@@ -187,9 +187,9 @@ where 1,460 = 4 intervals/day × 365 days
 - Annual reward = 10,000 × 2.50 = 25,000 FBiT
 - Per 6h interval = 25,000 / 1,460 ≈ 17.12 FBiT
 
-### 6.3 Team Bonus on Rewards
+### 6.3 Team Target Rewards
 
-When claiming or compounding, the contract also calculates a **team bonus** based on the user's current team tier. This bonus is added on top of the base staking reward (see Section 10 for tier details).
+Team Target Rewards are **not** added to the staking reward. Since v5.0 they are a separate, one-time FBiT payout per tier, claimed on its own (see Section 10).
 
 ---
 
@@ -223,7 +223,7 @@ The program enforces that releases cannot exceed the total reserve balance. `get
 
 ### 7.3 Reward Pool
 
-The active reward pool (`rewardPoolBalance`) is what pays out staking rewards, referral commissions, and team bonuses. It receives tokens from:
+The active reward pool (`rewardPoolBalance`) is what pays out staking rewards, referral commissions, and Team Target Rewards. It receives tokens from:
 
 1. The emission release mechanism (primary, automated)
 2. Direct funding by the platform (`fundRewardPool`) for bootstrap liquidity
@@ -302,7 +302,7 @@ Introduced in v2.7, this is a **second, independent referral layer** on top of t
 
 **How it works**, on every `claimRewards` or `compoundRewards` call:
 
-1. After the 0.25% platform fee is deducted, the program walks the claimant's upline up to **5 levels** deep (not 10 — this layer is intentionally shallower than the one-time program).
+1. After the 0.01% platform fee is deducted, the program walks the claimant's upline up to **5 levels** deep (not 10 — this layer is intentionally shallower than the one-time program).
 2. Each level's referrer must be **active** (has an existing stake) and not blocked to receive a payment — the same activity requirement as the one-time program.
 3. Each valid, active referrer receives their level's percentage of the claimant's after-fee reward, transferred directly and immediately.
 4. Any level that can't be paid (no referrer at that depth, referrer inactive, referrer blocked, or a bad token account) has its share split **50/50**: half is added to that claim's burn, half is returned to the claimant instead. This guarantees the claimant is never worse off than under the old single-burn model, no matter how sparse their upline is.
@@ -322,50 +322,48 @@ Introduced in v2.7, this is a **second, independent referral layer** on top of t
 
 A user claims 1 FBiT gross reward with no active referrer at any of the 5 levels:
 
-1. **0.25% platform fee**: 0.0025 FBiT to `feeRecipient` → 0.9975 FBiT remains.
-2. **Referral chain empty**: all 10% of the claim-referral allocation is unpaid → splits 50/50: 5% of 0.9975 FBiT (~0.0499 FBiT) adds to burn, 5% (~0.0499 FBiT) returns to the claimant.
-3. **Total burn**: base 5% + variable 5% = ~10% of 0.9975 FBiT (~0.0997 FBiT).
-4. **Claimant receives**: ~0.898 FBiT (~90% of the after-fee reward).
+1. **0.01% platform fee**: 0.0001 FBiT to `feeRecipient` → 0.9999 FBiT remains.
+2. **Referral chain empty**: all 10% of the claim-referral allocation is unpaid → splits 50/50: 5% of 0.9999 FBiT (~0.0500 FBiT) adds to burn, 5% (~0.0500 FBiT) returns to the claimant.
+3. **Total burn**: base 5% + variable 5% = ~10% of 0.9999 FBiT (~0.1000 FBiT).
+4. **Claimant receives**: ~0.900 FBiT (~90% of the after-fee reward).
 
-With a full, active 5-level chain instead, the claimant nets ~85% (0.9975 − 5% burn − 10% referral), and five different upline wallets share the other 10% — proportionally to their level.
+With a full, active 5-level chain instead, the claimant nets ~85% (0.9999 − 5% burn − 10% referral), and five different upline wallets share the other 10% — proportionally to their level.
 
 ---
 
-## 10. Team Bonus Tier System
+## 10. Team Target Rewards
 
-The team bonus is a second layer of reward that recognizes users who help grow the platform's total staked value.
+Team Target Rewards recognize users who grow the platform by building a team. Since contract v5.2:
 
-### 10.1 How Team Bonus Works
+### 10.1 How Team Target Rewards Work
 
-Each user's **team total staked** = sum of tokens staked by all users in their downline (all 10 levels). As this number grows, the user unlocks progressively higher bonus tiers. The bonus BPS is applied on top of every reward claim.
+- **Team stake = downline stake only**: the sum staked by everyone in your downline (all 10 levels). Your own stake is not counted.
+- When your team stake reaches a tier's target, you can claim that tier's reward **once**. An on-chain record (`["team_reward", owner, tier]`) stops the same tier from ever being paid twice.
+- **Any active stake of your own is enough to claim.** (The earlier "own stake ≥ reward" rule was removed in v5.2.)
+- **5% per 30 days**: at most 5% of the reward pool is paid in Team Target Rewards in any 30-day window. If the window budget is used up, part is paid now and the rest is collected later with `claim_team_target_remainder` ("Claim remaining"), which needs no own stake.
+- Rewards are paid from the reward pool; the 0.01% platform fee applies.
 
 ### 10.2 Tier Table (FBiT, 250M fixed supply)
 
-Bronze starts at 50,000 FBiT; Titan tops out at 100,000,000 FBiT (40% of total supply) — very ambitious, reachable over time as reward emission and secondary-market circulation grow.
+| Tier | Label    | Team Target (downline) | Reward % | One-time Reward |
+| ---- | -------- | ------------------ | --------- | --------- |
+| 1    | Bronze   | 100,000 FBiT       | 1%        | 1,000 FBiT |
+| 2    | Silver   | 200,000 FBiT       | 1.5%      | 3,000 FBiT |
+| 3    | Gold     | 500,000 FBiT       | 2%        | 10,000 FBiT |
+| 4    | Platinum | 1,000,000 FBiT     | 2.5%      | 25,000 FBiT |
+| 5    | Diamond  | 2,000,000 FBiT     | 3%        | 60,000 FBiT |
+| 6    | Ruby     | 5,000,000 FBiT     | 3.5%      | 175,000 FBiT |
+| 7    | Emerald  | 10,000,000 FBiT    | 3.75%     | 375,000 FBiT |
+| 8    | Sapphire | 20,000,000 FBiT    | 4.25%     | 850,000 FBiT |
+| 9    | Obsidian | 40,000,000 FBiT    | 4.5%      | 1,800,000 FBiT |
+| 10   | Titan    | 200,000,000 FBiT   | 5%        | 10,000,000 FBiT |
 
-| Tier | Label    | Min Team Staked   | Bonus APY |
-| ---- | -------- | ------------------ | --------- |
-| 1    | Bronze   | 50,000 FBiT        | +2%       |
-| 2    | Silver   | 100,000 FBiT       | +3%       |
-| 3    | Gold     | 250,000 FBiT       | +4%       |
-| 4    | Platinum | 500,000 FBiT       | +5%       |
-| 5    | Diamond  | 1,000,000 FBiT     | +6%       |
-| 6    | Ruby     | 2,500,000 FBiT     | +7%       |
-| 7    | Emerald  | 5,000,000 FBiT     | +7.5%     |
-| 8    | Sapphire | 10,000,000 FBiT    | +8.5%     |
-| 9    | Obsidian | 20,000,000 FBiT    | +9%       |
-| 10   | Titan    | 100,000,000 FBiT   | +10%      |
-
-Tiers are calculated and applied **on-chain** at claim time via `getTeamBonusBps(user)`. The on-chain tier config (`set_team_target_tier`) is admin-adjustable and always takes precedence over any frontend constant.
+The tier table is fixed in the program code (the admin setter is gone after renouncement) and re-applied automatically on stake/claim, or by anyone via the permissionless `sync_team_tiers` instruction.
 
 ### 10.3 Maximum Effective Yield
 
-A top-tier **Titan** user staking at maximum APY could earn:
-
-- Base APY: 300%
-- Team Bonus: +10%
-- **Total Effective APY: up to ~310%**
-
+- Base APY: 10%–300% (PoS, auto-adjusting)
+- Team Target Rewards: one-time FBiT payouts per tier, separate from APY
 Plus passive referral income from 10 levels of downline activity.
 
 ---
@@ -386,7 +384,7 @@ The Solana program is written in Rust using the **Anchor framework**, which prov
 The program includes a `renounce_ownership` instruction. When called:
 
 - Ownership is permanently renounced (no admin instructions can be called after)
-- The **0.25% platform fee** on stake/claim/compound/unstake continues, paid to the fixed `feeRecipient` wallet set at renouncement time — it is not waived
+- The **0.01% platform fee** (cut from 0.25% in v5.1) on stake/claim/compound/unstake continues, paid to the fixed `feeRecipient` wallet set at renouncement time — it is not waived
 - An on-chain event is emitted
 - The platform becomes fully autonomous and immutable
 
@@ -431,7 +429,7 @@ These safeguards are verifiable directly on-chain (mint authority, liquidity poo
 | FBiT SPL Mint | `5uJ8rkiqEs5uzERCqVw9a1eC6BkP54MZAF3D229dyoME` |
 | Program ID    | `8AYv6AAqYxHzLxARsFRsqGSbhDuEmbnsGoLExpdcP4pp` |
 
-The same program ID was retained across the token migration — the program was upgraded in place rather than redeployed (see §3.1 note). The migration to the mint above, the annual emission rate, the Team Target Bonus tiers, and the 120,000,000 FBiT reserve deposit are all live on mainnet as of 2026-08-20.
+The same program ID was retained across the token migration — the program was upgraded in place rather than redeployed (see §3.1 note). The migration to the mint above, the annual emission rate, the Team Target tiers, and the 120,000,000 FBiT reserve deposit are all live on mainnet as of 2026-08-20.
 
 ---
 
@@ -482,7 +480,7 @@ The phases below describe goals the team is building toward — they are not com
 ### Phase 1 — Foundation (COMPLETE ✓)
 
 - [x] FBiT SPL token + Anchor staking program (`fbit_staking.so`) live on Solana mainnet (`8AYv6AAqYxHzLxARsFRsqGSbhDuEmbnsGoLExpdcP4pp`)
-- [x] Staking fully operational — 10-level referral system, 10-tier Team Target Bonus, auto-emission reserve, deflationary burn
+- [x] Staking fully operational — 10-level referral system, 10-tier one-time Team Target Rewards, auto-emission reserve, deflationary burn
 - [x] Non-custodial, open-source contract
 - [x] Frontend deployed (Next.js on Vercel), AI-powered support chat, full SEO setup
 
@@ -516,7 +514,7 @@ The phases below describe goals the team is building toward — they are not com
 
 ## 15. Conclusion
 
-FBiT Staking Platform represents a new generation of DeFi staking — one that combines **long-term financial sustainability** (on-chain emission reserve), **community-driven growth mechanics** (10-level one-time referrals, a recurring 5-level claim referral, and 10-tier team bonuses), and **deflationary tokenomics** (burn on every claim/compound) into a single, non-custodial protocol.
+FBiT Staking Platform represents a new generation of DeFi staking — one that combines **long-term financial sustainability** (on-chain emission reserve), **community-driven growth mechanics** (10-level one-time referrals, a recurring 5-level claim referral, and 10-tier one-time Team Target Rewards), and **deflationary tokenomics** (burn on every claim/compound) into a single, non-custodial protocol.
 
 The platform is live and fully operational on Solana Mainnet. Its transparent on-chain architecture — a verifiable program, public emission tracking, locked/burned liquidity, and ownership renouncement capability — ensures that FBiT Staking can operate autonomously and trustlessly for the long term.
 
@@ -535,7 +533,7 @@ The platform is live and fully operational on Solana Mainnet. Its transparent on
 | `ANNUAL_EMISSION`    | 12,000,000 FBiT (target, admin-settable)                |
 | `MIN_STAKE_AMOUNT`   | 0.1 FBiT                                                |
 | `MAX_STAKE_PER_USER` | 250,000,000 FBiT (per `stake()` call — see note below)  |
-| `PLATFORM_FEE_BPS`   | 25 (0.25%), fixed                                       |
+| `PLATFORM_FEE_BPS`   | 1 (0.01%), fixed (was 25 / 0.25% before v5.1)           |
 | `CLAIM_BURN_BPS`     | 500 (5%), fixed — base burn on every claim/compound. `set_burn_bps` is permanently disabled |
 | `CLAIM_REFERRAL_BPS` | [300, 250, 200, 150, 100] (levels 1-5, 10% max total)   |
 | Token Decimals       | 9                                                        |
@@ -554,7 +552,7 @@ The platform is live and fully operational on Solana Mainnet. Its transparent on
 | `get_effective_apy()`        | Current dynamic APY in basis points           |
 | `get_user_stakes(user)`      | All stake entries for an address              |
 | `get_referral_chain(user)`   | 10-level referral chain                       |
-| `get_team_bonus_bps(user)`   | Current team bonus for a user (BPS)           |
+| `get_team_bonus_bps(user)`   | Highest Team Target tier reached (BPS, display only) |
 | `get_releasable_emission()`  | Tokens ready to release from reserve          |
 | `release_emission()`         | Release releasable tokens into reward pool    |
 

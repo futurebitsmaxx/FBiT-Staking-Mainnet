@@ -12,7 +12,7 @@ const PHASES = [
     items: [
       'Solana staking platform live',
       '10-level referral system',
-      'Team Target Bonus tiers',
+      'Team Target Reward tiers',
       'Auto-emission reserve system',
       'Deflationary burn mechanism',
       'Non-custodial, open-source contracts',

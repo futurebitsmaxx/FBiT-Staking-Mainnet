@@ -16,7 +16,7 @@ const INTERVALS_PER_YEAR = 1_460;    // 4 * 365 — matches the on-chain reward 
 // Platform fee is a compile-time contract constant (PLATFORM_FEE_BPS), not
 // stored on-chain or admin-adjustable, so it isn't part of PlatformStats —
 // hardcoded here to match lib.rs.
-const PLATFORM_FEE_BPS = 25; // 0.25%
+const PLATFORM_FEE_BPS = 1; // 0.01%
 // Worst-case (most conservative/honest) assumption: the full claim-time
 // referral chain (levels 1-5) is active and gets paid on every claim/compound
 // — see CLAIM_REFERRAL_TOTAL_BPS in lib.rs. A user with fewer/no active
@@ -200,7 +200,7 @@ export default function StakingCalculator({ network, stats }: Props) {
       <p className="text-[10px] text-text-muted mt-3">
         Estimate only — includes the {(PLATFORM_FEE_BPS / 100).toFixed(2)}% platform fee, the current {(burnBps / 100).toFixed(1)}% burn, and assumes the
         worst case for the claim-time referral cut (a full 5-level active chain, {(MAX_CLAIM_REFERRAL_BPS / 100).toFixed(0)}%) — you&apos;ll net
-        more than this if your referral chain is shorter or inactive. Excludes Team Target Bonus. Actual APY is
+        more than this if your referral chain is shorter or inactive. Excludes Team Target Rewards (a separate one-time payout per tier). Actual APY is
         dynamic and adjusts on-chain as total staked changes.
       </p>
     </div>

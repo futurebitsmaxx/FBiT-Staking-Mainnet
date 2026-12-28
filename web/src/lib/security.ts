@@ -202,6 +202,14 @@ export function sanitizeErrorMessage(err: unknown): string {
   if (raw.includes('Too many')) return raw;
   if (raw.includes('Rate limit')) return raw;
 
+  // Team Target Reward v5.1 contract errors (6038–6040)
+  if (raw.includes('OwnStakeBelowReward') || raw.includes('0x1796'))
+    return 'You need an active stake of your own to claim this reward.';
+  if (raw.includes('TeamRewardBudgetExhausted') || raw.includes('0x1797'))
+    return 'This month\'s Team Target payout budget is used up. Your reward stays reserved — try "Claim remaining" in the next 30-day window.';
+  if (raw.includes('TeamRewardFullyPaid') || raw.includes('0x1798'))
+    return 'This Team Target reward has already been paid in full.';
+
   // Wallet rejection — user cancelled on their device
   if (
     raw.toLowerCase().includes('user rejected') ||

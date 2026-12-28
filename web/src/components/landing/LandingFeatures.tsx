@@ -24,8 +24,8 @@ const FEATURES = [
   },
   {
     icon: '🎯',
-    title: 'Team Target Bonus',
-    desc: 'Grow your team\'s total stake to unlock extra bonus tiers on top of your base APY.',
+    title: 'Team Target Reward',
+    desc: 'Grow your team\'s total stake and get a one-time FBiT reward, paid directly to your wallet, for every target you reach.',
     color: 'text-accent-amber',
   },
   {

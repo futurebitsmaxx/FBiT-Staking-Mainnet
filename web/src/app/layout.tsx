@@ -66,7 +66,7 @@ const structuredData = {
         'Dynamic PoS APY (up to 300%)',
         '10-Level Referral System',
         '5% Burn Mechanism',
-        'Team Target Bonuses',
+        'Team Target Rewards',
         'Built on Solana',
         'Non-Custodial',
         'No KYC Required',
@@ -144,7 +144,7 @@ const structuredData = {
           name: 'What can FBiT be used for?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: 'FBiT can be staked for dynamic PoS rewards, used to earn two-layer referral income and Team Target Bonuses, deposited as single-sided SOL liquidity to earn trading fees, or simply held and traded on Solana DEXs — with a governance role planned as the protocol matures.',
+            text: 'FBiT can be staked for dynamic PoS rewards, used to earn two-layer referral income and one-time Team Target Rewards, deposited as single-sided SOL liquidity to earn trading fees, or simply held and traded on Solana DEXs — with a governance role planned as the protocol matures.',
           },
         },
       ],
@@ -168,7 +168,7 @@ export const metadata: Metadata = {
     template: '%s | FutureBit Staking',
   },
   description:
-    'Stake FBiT tokens on Solana. Earn dynamic Proof-of-Stake APY up to 300%, build a 10-level referral network, and get Team Target Bonuses. Non-custodial, open-source, no KYC.',
+    'Stake FBiT tokens on Solana. Earn dynamic Proof-of-Stake APY up to 300%, build a 10-level referral network, and earn one-time Team Target Rewards. Non-custodial, open-source, no KYC.',
 
   // Note: Google itself ignores this tag entirely for ranking (has since ~2009)
   // — real ranking signal comes from title tags, on-page content/headings, and

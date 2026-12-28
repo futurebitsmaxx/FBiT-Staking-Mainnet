@@ -1,6 +1,5 @@
 import { ImageResponse } from 'next/og';
 
-export const runtime = 'edge';
 export const alt = 'FutureBit Staking — Earn up to 300% APY on Solana';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
@@ -85,7 +84,7 @@ export default function OgImage() {
             { label: 'APY',      value: '247%',   color: '#00E676' },
             { label: 'Networks', value: '2 Chains', color: '#06b6d4' },
             { label: 'Referral', value: '10 Levels', color: '#a855f7' },
-            { label: 'Fee',      value: '0.25% Only', color: '#f59e0b' },
+            { label: 'Fee',      value: '0.01% Only', color: '#f59e0b' },
           ].map(s => (
             <div key={s.label} style={{
               display: 'flex',

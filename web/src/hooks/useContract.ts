@@ -54,6 +54,8 @@ import {
   solanaUpdateUserTeamStats,
   solanaSetBatchApy,
   solanaFixBump,
+  solanaClaimTeamTargetReward,
+  solanaClaimTeamTargetRemainder,
 } from '@/lib/contracts/solana';
 
 function isPlaceholderAddr(addr: string | undefined): boolean {
@@ -73,6 +75,10 @@ export interface ContractHook {
   claimRewards(stakeId: number | string, stakedAt: number): Promise<{ txHash: string; reward: number; burned: number | null }>;
   compoundRewards(stakeId: number | string, stakedAt: number): Promise<{ txHash: string; reward: number; burned: number | null }>;
   unstake(stakeId: number | string, stakedAt: number): Promise<{ txHash: string }>;
+  /** Claim the one-time direct-FBiT Team Target Reward for a tier (index 0-9). */
+  claimTeamTargetReward(tierIndex: number): Promise<{ txHash: string; amount: number; paid: number }>;
+  /** Collect what the 30-day pool budget still owes on an already-claimed tier. */
+  claimTeamTargetRemainder(tierIndex: number): Promise<{ txHash: string; paid: number; remaining: number }>;
 
   /** Fetch on-chain platform stats and sync them into the Zustand store */
   syncPlatformStats(): Promise<void>;
@@ -108,7 +114,7 @@ export interface ContractHook {
   /** Update a Team Target Bonus tier (index 0–9, minTeamStaked in token units, bonusBps max 1000) */
   setTeamTargetTier(index: number, minTeamStaked: number, bonusBps: number): Promise<{ txHash: string }>;
   /**
-   * Permanently renounce ownership — admin loses all control, but the standard 0.25%
+   * Permanently renounce ownership — admin loses all control, but the standard 0.01%
    * platform fee (stake/unstake/claim/compound) keeps flowing to their wallet
    * instead of the next authority's. Irreversible.
    */
@@ -178,6 +184,22 @@ export function useContract(): ContractHook {
     (stakeId: number | string, _stakedAt: number) => {
       botCheck('unstake');
       return solanaUnstake(Number(stakeId));
+    },
+    []
+  );
+
+  const claimTeamTargetReward = useCallback(
+    (tierIndex: number) => {
+      botCheck('claim');
+      return solanaClaimTeamTargetReward(tierIndex);
+    },
+    []
+  );
+
+  const claimTeamTargetRemainder = useCallback(
+    (tierIndex: number) => {
+      botCheck('claim');
+      return solanaClaimTeamTargetRemainder(tierIndex);
     },
     []
   );
@@ -293,6 +315,8 @@ export function useContract(): ContractHook {
     claimRewards,
     compoundRewards,
     unstake,
+    claimTeamTargetReward,
+    claimTeamTargetRemainder,
     syncPlatformStats,
     syncUserData,
     depositReserve,

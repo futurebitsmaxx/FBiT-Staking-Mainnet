@@ -12,10 +12,11 @@
  * Amount parameters are in token units (not lamports).
  */
 
-import { Connection, PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, Transaction, TransactionInstruction, VersionedTransaction } from '@solana/web3.js';
+import { ComputeBudgetProgram, Connection, PublicKey, SystemProgram, SYSVAR_RENT_PUBKEY, Transaction, TransactionInstruction, VersionedTransaction } from '@solana/web3.js';
 import { AnchorProvider, Program, BN, utils as anchorUtils } from '@coral-xyz/anchor';
 import { TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import { IDL } from './idl';
+import { assertSafeJupiterTx } from './swapGuard';
 import { NETWORK_CONFIG } from '@/lib/config';
 import { appKitModal, solanaWalletProvider, connectedSolanaAddress } from '@/lib/reown';
 import type { PlatformStats, StakeEntry, UserAccount, ReferralInfo } from '@/types';
@@ -253,11 +254,21 @@ async function getReferrerMap(): Promise<Map<string, PublicKey | null>> {
   return map;
 }
 
+// Exact decimal ↔ base-unit conversion. bn.js `toNumber()` / `new BN(number)`
+// throw above 2^53 base units (~9.007M FBiT at 9 decimals), and the platform's
+// reserve, the max stake (250M) and the upper team tiers are all above that, so
+// never route through a raw JS number of base units.
+const SCALE_BN = new BN(SCALE);
 function toLamports(amount: number): BN {
-  return new BN(Math.floor(amount * SCALE));
+  if (!Number.isFinite(amount) || amount <= 0) return new BN(0);
+  // toFixed(10) then truncate to 9 digits = floor at 1 base unit, without float drift.
+  const [int, frac = ''] = amount.toFixed(10).split('.');
+  return new BN(int + frac.slice(0, 9).padEnd(9, '0'));
 }
 function fromLamports(n: BN | number): number {
-  return (typeof n === 'number' ? n : n.toNumber()) / SCALE;
+  if (typeof n === 'number') return n / SCALE;
+  const bn = new BN(n.toString());
+  return bn.div(SCALE_BN).toNumber() + bn.mod(SCALE_BN).toNumber() / SCALE;
 }
 
 // ── PDA derivations ────────────────────────────────────────────────────────────
@@ -559,20 +570,25 @@ export async function solanaFetchPlatformStats(): Promise<PlatformStats | null> 
       releasableEmission = Math.max(0, Math.min(totalReserve, annualEmission * (elapsed / secondsYear)));
     }
 
-    // Team tiers: merge static labels/colors with live minStaked/bonusBps
+    // Team tiers: since v5.2 the contract applies its fixed tier table (target ×2,
+    // % ÷2) before every claim, and rewrites the Platform copy on any stake /
+    // compound / unstake / claim / syncTeamTiers. So the fixed table IS the rule —
+    // the on-chain copy (offsets 153/233) can lag behind it until the next such tx.
     const { TEAM_TARGET_TIERS: STATIC_TIERS } = await import('@/types');
-    const teamTiers: import('@/types').PlatformStats['teamTiers'] = STATIC_TIERS.map((t, i) => {
-      const minTeamStaked = toFBiT(153 + i * 8);
-      const bonusBps      = u64ToNum(233 + i * 8);
-      return {
-        tier: t.tier, label: t.label, color: t.color,
-        minTeamStaked: minTeamStaked || t.minTeamStaked,
-        bonusBps:      bonusBps || t.bonusBps,
-        bonusPercentage: (bonusBps || t.bonusBps) / 100,
-      };
-    });
+    const teamTiers: import('@/types').PlatformStats['teamTiers'] = STATIC_TIERS.map((t) => ({
+      tier: t.tier, label: t.label, color: t.color,
+      minTeamStaked: t.minTeamStaked,
+      bonusBps: t.bonusBps,
+      bonusPercentage: t.bonusBps / 100,
+    }));
 
     const referralPercentages = Array.from({ length: 10 }, (_, i) => u64ToNum(419 + i * 8));
+
+    // v5 Team Target safety fields (zero until the v5 program has run once):
+    // v5_activated_at @507, team_window_start @515, budget @523, paid @531, total @539.
+    const hasV5 = d.length >= 547;
+    const v5ActivatedAt   = hasV5 ? Number(i64(507)) : 0;
+    const teamWindowStart = hasV5 ? Number(i64(515)) : 0;
 
     return {
       totalStaked,
@@ -594,6 +610,11 @@ export async function solanaFetchPlatformStats(): Promise<PlatformStats | null> 
       releasableEmission,
       teamTiers,
       referralPercentages: referralPercentages.some(v => v > 0) ? referralPercentages : undefined,
+      v5ActivatedAt,
+      teamWindowStart,
+      teamWindowBudget:     hasV5 ? toFBiT(523) : 0,
+      teamWindowPaid:       hasV5 ? toFBiT(531) : 0,
+      teamRewardsPaidTotal: hasV5 ? toFBiT(539) : 0,
     };
   } catch (err) {
     console.warn('[solanaFetchPlatformStats] failed:', err);
@@ -753,45 +774,11 @@ export async function solanaStake(
 
   const [stakeEntryAccPda] = stakeEntryPda(owner, stakeId);
 
-  // Build remaining_accounts: walk the referral chain up to 10 levels.
-  // Each level contributes 2 accounts: [UserAccount PDA (writable), reward ATA (writable)].
-  // ATAs are always canonically derived via ata(rewardMint, referrerPubkey) — never user-supplied.
-  const remainingAccounts: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = [];
-  try {
-    // The staker's own account already has referrer stored on-chain (set during registerUser).
-    const userAccData: any = await (program.account as any).userAccount.fetch(userAccPda);
-    let currentReferrerKey: PublicKey | null = userAccData.referrer
-      ? new PublicKey(userAccData.referrer.toString())
-      : null;
-
-    // Cycle detection: track seen pubkeys to prevent infinite loops in corrupted chains
-    const seenKeys = new Set<string>([owner.toBase58()]);
-    // Level 1's referrer was just fetched fresh above (unavoidable — the staker
-    // may have only just registered, possibly too recently for the cache below
-    // to know about them). Every level after that reads the same cached bulk
-    // map instead of a fresh per-level fetch — see getReferrerMap's comment.
-    const referrerMap = await getReferrerMap();
-
-    for (let lvl = 0; lvl < 10 && currentReferrerKey !== null; lvl++) {
-      const keyStr = currentReferrerKey.toBase58();
-      if (seenKeys.has(keyStr)) break; // cycle detected — stop walking
-      seenKeys.add(keyStr);
-
-      const [referrerUserPda] = userPda(currentReferrerKey);
-      const referrerRewardAta = ata(rewardMint, currentReferrerKey);
-
-      remainingAccounts.push(
-        { pubkey: referrerUserPda, isSigner: false, isWritable: true },
-        { pubkey: referrerRewardAta, isSigner: false, isWritable: true },
-      );
-
-      // Next ancestor's key, from the cached map — no RPC round-trip per level.
-      const nextRef = referrerMap.get(keyStr);
-      currentReferrerKey = nextRef ? nextRef : null;
-    }
-  } catch {
-    // Chain fetch failed — proceed without referral rewards (safe degradation)
-  }
+  // remaining_accounts: the full upline (up to 10 levels) as
+  // [UserAccount PDA (writable), reward ATA (writable)] pairs. REQUIRED by the
+  // contract — it credits every ancestor's Team Target progress and rejects an
+  // incomplete chain. ATAs are always canonically derived, never user-supplied.
+  const remainingAccounts = uplinePairs(await buildRequiredUpline(program, userAccPda, owner), rewardMint);
 
   const tx = await (program.methods as any)
     .stake(toLamports(amount), 0)
@@ -808,6 +795,7 @@ export async function solanaStake(
       systemProgram:    SystemProgram.programId,
     })
     .remainingAccounts(remainingAccounts)
+    .preInstructions([uplineCuLimitIx()])
     .rpc();
 
   // stakeId is the stake_count fetched before sending the tx — deterministic PDA seed.
@@ -849,84 +837,84 @@ async function buildReleaseIxIfReady(program: any, platformData?: any): Promise<
 }
 
 const CLAIM_REFERRAL_LEVELS = 5;
+const UPLINE_LEVELS = 10;
+// stake/compound/unstake walk up to 10 upline accounts — the default 200K CU per
+// instruction leaves too little headroom for a full 10-level chain, so request more.
+const UPLINE_TX_CU_LIMIT = 400_000;
 
-// Builds remaining_accounts for the claim/compound-time recurring referral (levels
-// 1-5, separate from the 10-level one-time stake referral) — pairs of
-// [UserAccount PDA (mut), reward ATA (mut)], pair 0 = level 1 (direct referrer).
-// Mirrors solanaStake's chain-walk, capped at CLAIM_REFERRAL_LEVELS instead of 10.
-// Best-effort: any failure just means fewer/no levels get paid on-chain (the
-// contract treats missing levels as "unpaid", not an error — see lib.rs).
+type RemainingAccount = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
+
+/**
+ * The caller's TRUE upline, nearest first, up to `maxLevels` ancestors. Uses the
+ * cached bulk referrer map for speed, but falls back to a fresh on-chain fetch
+ * for any ancestor the cache doesn't know yet — the v5 contract REJECTS a
+ * stake/compound/unstake whose upline is incomplete (see verified_upline in
+ * lib.rs), so silently stopping early on a cache miss would fail the tx.
+ * An ancestor whose UserAccount no longer exists is still returned (the
+ * contract needs its PDA to accept the chain ending there) and ends the walk.
+ * Throws on RPC failure instead of degrading to an empty/short chain.
+ */
+async function walkUpline(program: any, userAccPda: PublicKey, ownerKey: PublicKey, maxLevels: number): Promise<PublicKey[]> {
+  const userAccData: any = await program.account.userAccount.fetch(userAccPda);
+  let current: PublicKey | null = userAccData.referrer ? new PublicKey(userAccData.referrer.toString()) : null;
+  const seen = new Set<string>([ownerKey.toBase58()]);
+  const referrerMap = await getReferrerMap();
+  const out: PublicKey[] = [];
+  while (current !== null && out.length < maxLevels) {
+    const keyStr = current.toBase58();
+    if (seen.has(keyStr)) break; // defensive: on-chain rules make cycles impossible
+    seen.add(keyStr);
+    out.push(current);
+    let next: PublicKey | null | undefined = referrerMap.get(keyStr);
+    if (next === undefined) {
+      // Cache miss — read this ancestor directly. Missing account = chain ends here.
+      const acc: any = await program.account.userAccount.fetchNullable(userPda(current)[0]);
+      next = acc?.referrer ? new PublicKey(acc.referrer.toString()) : null;
+    }
+    current = next ?? null;
+  }
+  return out;
+}
+
+/** [UserAccount PDA, reward ATA] pairs for each ancestor (stake / claim / compound layout). */
+function uplinePairs(chain: PublicKey[], rewardMint: PublicKey): RemainingAccount[] {
+  return chain.flatMap(k => [
+    { pubkey: userPda(k)[0], isSigner: false, isWritable: true },
+    { pubkey: ata(rewardMint, k), isSigner: false, isWritable: true },
+  ]);
+}
+
+/** One UserAccount PDA per ancestor (unstake layout — nothing is transferred). */
+function uplineSingles(chain: PublicKey[]): RemainingAccount[] {
+  return chain.map(k => ({ pubkey: userPda(k)[0], isSigner: false, isWritable: true }));
+}
+
+function uplineCuLimitIx() {
+  return ComputeBudgetProgram.setComputeUnitLimit({ units: UPLINE_TX_CU_LIMIT });
+}
+
+async function buildRequiredUpline(program: any, userAccPda: PublicKey, ownerKey: PublicKey): Promise<PublicKey[]> {
+  try {
+    return await walkUpline(program, userAccPda, ownerKey, UPLINE_LEVELS);
+  } catch (e) {
+    throw new Error(`Could not load your referral upline — please retry. (${(e as Error).message})`);
+  }
+}
+
+// Claim-time recurring referral (levels 1-5) for claim_rewards — best-effort: the
+// contract treats missing levels there as "unpaid", not an error (claim does not
+// change any stake, so it does not need the full upline).
 async function buildClaimReferralRemainingAccounts(
   program: any,
   userAccPda: PublicKey,
   ownerKey: PublicKey,
   rewardMint: PublicKey,
-): Promise<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[]> {
-  const remainingAccounts: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = [];
+): Promise<RemainingAccount[]> {
   try {
-    const userAccData: any = await program.account.userAccount.fetch(userAccPda);
-    let currentReferrerKey: PublicKey | null = userAccData.referrer
-      ? new PublicKey(userAccData.referrer.toString())
-      : null;
-    const seenKeys = new Set<string>([ownerKey.toBase58()]);
-    const referrerMap = await getReferrerMap();
-
-    for (let lvl = 0; lvl < CLAIM_REFERRAL_LEVELS && currentReferrerKey !== null; lvl++) {
-      const keyStr = currentReferrerKey.toBase58();
-      if (seenKeys.has(keyStr)) break;
-      seenKeys.add(keyStr);
-
-      const [referrerUserPda] = userPda(currentReferrerKey);
-      const referrerRewardAta = ata(rewardMint, currentReferrerKey);
-      remainingAccounts.push(
-        { pubkey: referrerUserPda, isSigner: false, isWritable: true },
-        { pubkey: referrerRewardAta, isSigner: false, isWritable: true },
-      );
-
-      const nextRef = referrerMap.get(keyStr);
-      currentReferrerKey = nextRef ? nextRef : null;
-    }
+    return uplinePairs(await walkUpline(program, userAccPda, ownerKey, CLAIM_REFERRAL_LEVELS), rewardMint);
   } catch {
-    // Chain fetch failed — proceed without the claim-referral layer (safe degradation,
-    // same as solanaStake's equivalent chain walk).
+    return [];
   }
-  return remainingAccounts;
-}
-
-// Ancestor chain for unstake()'s team_total_staked correction — one UserAccount
-// PDA per level (no reward ATA needed, nothing is transferred; the contract only
-// decrements a counter). Mirrors solanaStake's chain walk, up to all 10 levels
-// since stake() credits team_total_staked to every one of them unconditionally.
-async function buildUnstakeAncestorRemainingAccounts(
-  program: any,
-  userAccPda: PublicKey,
-  ownerKey: PublicKey,
-): Promise<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[]> {
-  const remainingAccounts: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = [];
-  try {
-    const userAccData: any = await program.account.userAccount.fetch(userAccPda);
-    let currentReferrerKey: PublicKey | null = userAccData.referrer
-      ? new PublicKey(userAccData.referrer.toString())
-      : null;
-    const seenKeys = new Set<string>([ownerKey.toBase58()]);
-    const referrerMap = await getReferrerMap();
-
-    for (let lvl = 0; lvl < 10 && currentReferrerKey !== null; lvl++) {
-      const keyStr = currentReferrerKey.toBase58();
-      if (seenKeys.has(keyStr)) break;
-      seenKeys.add(keyStr);
-
-      const [referrerUserPda] = userPda(currentReferrerKey);
-      remainingAccounts.push({ pubkey: referrerUserPda, isSigner: false, isWritable: true });
-
-      const nextRef = referrerMap.get(keyStr);
-      currentReferrerKey = nextRef ? nextRef : null;
-    }
-  } catch {
-    // Chain fetch failed — proceed without the correction (safe degradation,
-    // same as solanaStake's equivalent chain walk); unstake() itself still succeeds.
-  }
-  return remainingAccounts;
 }
 
 export async function solanaClaimRewards(
@@ -973,7 +961,7 @@ export async function solanaClaimRewards(
   const userTokenAcc = ata(rewardMint, owner);
   const rewardVault  = getRewardVault();
 
-  // Resolve the admin/fee-recipient account (0.25% fee) from the platform state
+  // Resolve the admin/fee-recipient account (0.01% fee) from the platform state
   // fetched above — the authority's ATA normally, or the fee_recipient's ATA
   // after renouncement (the fee still applies post-renounce).
   let adminRewardAccount = userTokenAcc; // fallback
@@ -1061,7 +1049,7 @@ export async function solanaCompoundRewards(
   const rewardMint  = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
   const rewardVault = getRewardVault();
 
-  // Resolve the admin/fee-recipient account (0.25% fee) from the platform state
+  // Resolve the admin/fee-recipient account (0.01% fee) from the platform state
   // fetched above — the authority's ATA normally, or the fee_recipient's ATA
   // after renouncement (the fee still applies post-renounce).
   let adminRewardAccount = ata(rewardMint, owner); // fallback
@@ -1076,8 +1064,10 @@ export async function solanaCompoundRewards(
   // Pass already-fetched platform to avoid an extra RPC call that could fail silently.
   const releaseIx = await buildReleaseIxIfReady(program, fetchedPlatform);
 
-  // Claim-time recurring referral (levels 1-5) — see buildClaimReferralRemainingAccounts.
-  const claimReferralAccounts = await buildClaimReferralRemainingAccounts(program, userAccPda, owner, rewardMint);
+  // Full upline (up to 10 levels) as [UserAccount, reward ATA] pairs — REQUIRED:
+  // levels 1-5 receive the claim-time referral, all levels get the compounded
+  // amount credited to their Team Target progress (see compound_rewards in lib.rs).
+  const uplineAccounts = uplinePairs(await buildRequiredUpline(program, userAccPda, owner), rewardMint);
 
   const tx = await (program.methods as any)
     .compoundRewards()
@@ -1091,8 +1081,8 @@ export async function solanaCompoundRewards(
       owner,
       tokenProgram:              TOKEN_PROGRAM_ID,
     })
-    .remainingAccounts(claimReferralAccounts)
-    .preInstructions(releaseIx ? [releaseIx] : [])
+    .remainingAccounts(uplineAccounts)
+    .preInstructions(releaseIx ? [uplineCuLimitIx(), releaseIx] : [uplineCuLimitIx()])
     .rpc();
 
   // See solanaClaimRewards — pull the exact net compound amount and burn
@@ -1114,8 +1104,10 @@ export async function solanaUnstake(stakeId: number): Promise<{ txHash: string }
   const stakeVault   = getStakeVault();
 
   // Pre-flight: check unlock_at before broadcasting
+  let stakedAt: number | null = null;
   try {
     const entryData: any = await (program.account as any).stakeEntry.fetch(stakeEntryAccPda);
+    stakedAt = Number(entryData.stakedAt);
     const unlockAt = Number(entryData.unlockAt);
     const now = Math.floor(Date.now() / 1000);
     if (unlockAt > now) {
@@ -1134,8 +1126,10 @@ export async function solanaUnstake(stakeId: number): Promise<{ txHash: string }
   // struct — see solanaStake/solanaClaimRewards/solanaCompoundRewards for the
   // same pattern). MUST succeed or unstake fails the on-chain constraint.
   let adminStakeAccount: PublicKey;
+  let v5ActivatedAt = 0;
   try {
     const platformData: any = await (program.account as any).platform.fetch(platPda);
+    v5ActivatedAt = platformData.v5ActivatedAt ? Number(platformData.v5ActivatedAt) : 0;
     if (platformData.isRenounced && platformData.feeRecipient) {
       const feeRecipientKey = new PublicKey(platformData.feeRecipient.toString());
       adminStakeAccount = ata(stakeMint, feeRecipientKey);
@@ -1147,9 +1141,25 @@ export async function solanaUnstake(stakeId: number): Promise<{ txHash: string }
     throw new Error(`Failed to fetch platform authority — please retry. (${(e as Error).message})`);
   }
 
-  // Ancestor chain — lets the contract correct every upline's team_total_staked
-  // for the amount this unstake removes (see buildUnstakeAncestorRemainingAccounts).
-  const remainingAccounts = await buildUnstakeAncestorRemainingAccounts(program, userAccPda, owner);
+  // Full upline (one UserAccount PDA per level, up to 10) — REQUIRED for entries
+  // made under v5: the contract removes this stake from every ancestor's Team
+  // Target progress and rejects an incomplete chain. LEGACY entries (made before
+  // v5 first ran) never touch the upline on-chain, so none is fetched or sent —
+  // an RPC hiccup can then never block an old stake's unstake.
+  // While v5 hasn't run yet (v5ActivatedAt 0 — e.g. this frontend live before the
+  // program upgrade) the upline is still sent so the current program keeps
+  // decrementing ancestors as today; if it can't be loaded, sending none is
+  // accepted by both the current program (optional there) and v5 (legacy skip).
+  // If the entry couldn't be read, send the full upline (correct in every case).
+  let remainingAccounts: RemainingAccount[];
+  if (stakedAt !== null && v5ActivatedAt > 0 && stakedAt < v5ActivatedAt) {
+    remainingAccounts = [];
+  } else if (stakedAt !== null && v5ActivatedAt === 0) {
+    try { remainingAccounts = uplineSingles(await buildRequiredUpline(program, userAccPda, owner)); }
+    catch { remainingAccounts = []; }
+  } else {
+    remainingAccounts = uplineSingles(await buildRequiredUpline(program, userAccPda, owner));
+  }
 
   const tx = await (program.methods as any)
     .unstake()
@@ -1164,9 +1174,167 @@ export async function solanaUnstake(stakeId: number): Promise<{ txHash: string }
       tokenProgram:     TOKEN_PROGRAM_ID,
     })
     .remainingAccounts(remainingAccounts)
+    .preInstructions([uplineCuLimitIx()])
     .rpc();
 
   return { txHash: tx };
+}
+
+// ── Team Target Reward ─────────────────────────────────────────────────────────
+
+/** PDA that marks `tierIndex` (0-9) as already claimed by `owner`. */
+function teamRewardClaimPda(owner: PublicKey, tierIndex: number): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from('team_reward'), owner.toBuffer(), Buffer.from([tierIndex])],
+    getProgramId(),
+  );
+}
+
+/** One Team Target claim record: the entitlement locked in, and how much of it has been paid. */
+export interface TeamRewardClaimInfo { amount: number; paid: number }
+
+/**
+ * This wallet's Team Target claim records for tiers 0-9 (null = not claimed yet).
+ * One getMultipleAccountsInfo call for all ten claim-record PDAs.
+ */
+export async function solanaGetTeamRewardClaims(ownerAddress: string): Promise<(TeamRewardClaimInfo | null)[]> {
+  const owner = new PublicKey(ownerAddress);
+  const pdas  = Array.from({ length: 10 }, (_, i) => teamRewardClaimPda(owner, i)[0]);
+  const infos = await getRpcConnection().getMultipleAccountsInfo(pdas);
+  const coder = getReadOnlyProgram().coder;
+  return infos.map(info => {
+    if (!info || !info.owner.equals(getProgramId())) return null;
+    try {
+      const rec: any = coder.accounts.decode('TeamRewardClaim', info.data);
+      return { amount: fromLamports(rec.amount), paid: fromLamports(rec.paid ?? rec.amount) };
+    } catch {
+      // The record exists (so the tier IS claimed) but is in an older layout.
+      // Never show it as unclaimed — read amount (disc 8 + owner 32 + tier 1)
+      // and treat it as fully paid, so no Claim / Claim-remaining button appears.
+      if (info.data.length >= 49) {
+        const amt = fromLamports(new BN(info.data.subarray(41, 49), 'le'));
+        return { amount: amt, paid: amt };
+      }
+      return { amount: 0, paid: 0 };
+    }
+  });
+}
+
+/** Which Team Target tiers this wallet has already claimed (index 0-9 → true). */
+export async function solanaGetClaimedTeamTiers(ownerAddress: string): Promise<boolean[]> {
+  return (await solanaGetTeamRewardClaims(ownerAddress)).map(r => r !== null);
+}
+
+/** Idempotent "create my FBiT token account" — the reward lands there. */
+function createOwnRewardAtaIx(owner: PublicKey): TransactionInstruction {
+  const rewardMint   = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
+  const userTokenAcc = ata(rewardMint, owner);
+  return new TransactionInstruction({
+    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+    keys: [
+      { pubkey: owner,                   isSigner: true,  isWritable: true  },
+      { pubkey: userTokenAcc,            isSigner: false, isWritable: true  },
+      { pubkey: owner,                   isSigner: false, isWritable: false },
+      { pubkey: rewardMint,              isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID,        isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([1]), // CreateIdempotent
+  });
+}
+
+async function readClaimPaid(owner: PublicKey, tierIndex: number): Promise<{ amount: number; paid: number } | null> {
+  try {
+    const rec: any = await (getReadOnlyProgram().account as any).teamRewardClaim.fetch(teamRewardClaimPda(owner, tierIndex)[0]);
+    return { amount: fromLamports(rec.amount), paid: fromLamports(rec.paid) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remainder of a Team Target Reward the 30-day pool budget could not pay in full
+ * earlier. The contract pays as much as the current window allows.
+ */
+export async function solanaClaimTeamTargetRemainder(tierIndex: number): Promise<{ txHash: string; paid: number; remaining: number }> {
+  if (!Number.isInteger(tierIndex) || tierIndex < 0 || tierIndex > 9) throw new Error('Invalid tier.');
+  const program    = getProgram();
+  const owner      = getOwner();
+  const rewardMint = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
+  const before     = await readClaimPaid(owner, tierIndex);
+
+  const tx = await (program.methods as any)
+    .claimTeamTargetRemainder(tierIndex)
+    .accounts({
+      platform:         platformPda()[0],
+      userAccount:      userPda(owner)[0],
+      teamRewardClaim:  teamRewardClaimPda(owner, tierIndex)[0],
+      userTokenAccount: ata(rewardMint, owner),
+      rewardVault:      getRewardVault(),
+      owner,
+      tokenProgram:     TOKEN_PROGRAM_ID,
+    })
+    .preInstructions([createOwnRewardAtaIx(owner)])
+    .rpc();
+
+  const after = await readClaimPaid(owner, tierIndex);
+  const paid  = after && before ? Math.max(0, after.paid - before.paid) : 0;
+  return { txHash: tx, paid, remaining: after ? Math.max(0, after.amount - after.paid) : 0 };
+}
+
+/**
+ * Claims the one-time Team Target Reward for `tierIndex` (0-9): paid directly in
+ * FBiT from the reward pool (tier threshold × tier %). The contract checks the
+ * on-chain DOWNLINE stake (own stake excluded), that the caller's own stake is at
+ * least the reward, and that the tier was not claimed before. It pays what the
+ * current 30-day pool budget allows; the rest stays owed (see the remainder call).
+ */
+export async function solanaClaimTeamTargetReward(tierIndex: number): Promise<{ txHash: string; amount: number; paid: number }> {
+  if (!Number.isInteger(tierIndex) || tierIndex < 0 || tierIndex > 9) throw new Error('Invalid tier.');
+  const program    = getProgram();
+  const owner      = getOwner();
+  const [platPda]  = platformPda();
+  const [userAccPda] = userPda(owner);
+  const rewardMint = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
+  const userTokenAcc = ata(rewardMint, owner);
+
+  const platform: any = await (program.account as any).platform.fetch(platPda);
+  const minTeam = new BN(platform.teamTierMinStaked[tierIndex].toString());
+  const bps     = new BN(platform.teamTierBonusBps[tierIndex].toString());
+  const amount  = fromLamports(minTeam.mul(bps).divn(10_000));
+
+  // The reward lands in the wallet's FBiT token account — create it first if the
+  // wallet doesn't have one yet (idempotent, so harmless when it already exists).
+  const createAtaIx = new TransactionInstruction({
+    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+    keys: [
+      { pubkey: owner,                   isSigner: true,  isWritable: true  },
+      { pubkey: userTokenAcc,            isSigner: false, isWritable: true  },
+      { pubkey: owner,                   isSigner: false, isWritable: false },
+      { pubkey: rewardMint,              isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID,        isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([1]), // CreateIdempotent
+  });
+
+  const tx = await (program.methods as any)
+    .claimTeamTargetReward(tierIndex)
+    .accounts({
+      platform:         platPda,
+      userAccount:      userAccPda,
+      teamRewardClaim:  teamRewardClaimPda(owner, tierIndex)[0],
+      userTokenAccount: userTokenAcc,
+      rewardVault:      getRewardVault(),
+      owner,
+      tokenProgram:     TOKEN_PROGRAM_ID,
+      systemProgram:    SystemProgram.programId,
+    })
+    .preInstructions([createAtaIx])
+    .rpc();
+
+  const rec = await readClaimPaid(owner, tierIndex);
+  return { txHash: tx, amount, paid: rec ? rec.paid : amount };
 }
 
 // ── Admin ──────────────────────────────────────────────────────────────────────
@@ -1360,8 +1528,10 @@ export async function solanaReleaseEmission(): Promise<{ txHash: string }> {
   // Mirrors the on-chain releasable = min(reserve, annual × elapsed-since-last-release) calculation.
   try {
     const platform: any = await (program.account as any).platform.fetch(platPda);
-    const annualEmission = platform.annualEmission ? new BN(platform.annualEmission.toString()).toNumber() : 0;
-    const totalReserve   = platform.totalReserve   ? new BN(platform.totalReserve.toString()).toNumber()   : 0;
+    // Number(string), not BN.toNumber(): the reserve is ~2.3e17 base units, above
+    // bn.js's 53-bit limit, which used to throw and silently skip this pre-check.
+    const annualEmission = platform.annualEmission ? Number(platform.annualEmission.toString()) : 0;
+    const totalReserve   = platform.totalReserve   ? Number(platform.totalReserve.toString())   : 0;
     if (annualEmission === 0) throw new Error('Annual emission is not configured yet. Set annual emission first.');
     if (totalReserve   === 0) throw new Error('Reserve vault is empty. Deposit tokens first.');
     const emissionStart    = platform.emissionStartTime ? Number(platform.emissionStartTime) : 0;
@@ -1809,16 +1979,24 @@ export async function solanaGetUserAccount(ownerAddress: string): Promise<UserAc
     const [pda] = userPda(owner);
     const acc = await (program.account as any).userAccount.fetch(pda);
     const teamTotalStaked = acc.teamTotalStaked ? fromLamports(acc.teamTotalStaked) : 0;
+    // Exactly what claim_team_target_reward checks on-chain (own stake excluded),
+    // done in integer base units like the contract (saturating_sub) so a value
+    // sitting exactly on a tier threshold isn't lost to float rounding.
+    const teamRaw = new BN((acc.teamTotalStaked ?? 0).toString());
+    const ownRaw  = new BN(acc.totalStaked.toString());
+    const downlineStaked = teamRaw.gt(ownRaw) ? fromLamports(teamRaw.sub(ownRaw)) : 0;
 
-    // Derive current team bonus tier from the on-chain platform data (teamTierMinStaked/teamTierBonusBps).
-    // Falls back to the hardcoded TEAM_TARGET_TIERS constants when the platform fetch fails.
+    // Highest Team Target tier reached by the on-chain downline stake, from the live
+    // platform tiers (teamTierMinStaked/teamTierBonusBps); falls back to the
+    // TEAM_TARGET_TIERS constants when the platform fetch fails.
     let currentTierBonusBps = 0;
     try {
       const [platPda] = platformPda();
       const platform: any = await (getReadOnlyProgram().account as any).platform.fetch(platPda);
       if (platform.teamTierMinStaked && platform.teamTierBonusBps) {
         for (let i = platform.teamTierMinStaked.length - 1; i >= 0; i--) {
-          if (platform.teamTierMinStaked[i] != null && teamTotalStaked >= fromLamports(platform.teamTierMinStaked[i])) {
+          const min = fromLamports(platform.teamTierMinStaked[i]);
+          if (min > 0 && downlineStaked >= min) {
             currentTierBonusBps = Number(platform.teamTierBonusBps[i]);
             break;
           }
@@ -1826,15 +2004,22 @@ export async function solanaGetUserAccount(ownerAddress: string): Promise<UserAc
       } else {
         const { TEAM_TARGET_TIERS: tiers } = await import('@/types');
         for (let i = tiers.length - 1; i >= 0; i--) {
-          if (teamTotalStaked >= tiers[i].minTeamStaked) { currentTierBonusBps = tiers[i].bonusBps; break; }
+          if (downlineStaked >= tiers[i].minTeamStaked) { currentTierBonusBps = tiers[i].bonusBps; break; }
         }
       }
     } catch {
       const { TEAM_TARGET_TIERS: tiers } = await import('@/types');
       for (let i = tiers.length - 1; i >= 0; i--) {
-        if (teamTotalStaked >= tiers[i].minTeamStaked) { currentTierBonusBps = tiers[i].bonusBps; break; }
+        if (downlineStaked >= tiers[i].minTeamStaked) { currentTierBonusBps = tiers[i].bonusBps; break; }
       }
     }
+
+    let claimedTeamTiers: boolean[] | undefined;
+    let teamRewardClaims: (TeamRewardClaimInfo | null)[] | undefined;
+    try {
+      teamRewardClaims = await solanaGetTeamRewardClaims(ownerAddress);
+      claimedTeamTiers = teamRewardClaims.map(r => r !== null);
+    } catch { /* best-effort — the card then shows "Checking…" instead of Claim */ }
 
     return {
       address:              ownerAddress,
@@ -1845,9 +2030,12 @@ export async function solanaGetUserAccount(ownerAddress: string): Promise<UserAc
       referralCount:        acc.referralCount.toNumber(),
       teamSize:             acc.teamSize    ? acc.teamSize.toNumber()          : 0,
       teamTotalStaked,
+      downlineStaked,
       isBlocked:            acc.isBlocked,
       registeredAt:         acc.registeredAt.toNumber(),
       currentTierBonusBps,
+      claimedTeamTiers,
+      teamRewardClaims,
     };
   } catch {
     return null;
@@ -2118,6 +2306,8 @@ const INSTRUCTION_TYPE_MAP: Record<string, import('@/types').TxRecord['type']> =
   'Instruction: ClaimRewards':   'claim',
   'Instruction: CompoundRewards': 'compound',
   'Instruction: Unstake':        'unstake',
+  'Instruction: ClaimTeamTargetReward': 'team_bonus',
+  'Instruction: ClaimTeamTargetRemainder': 'team_bonus',
 };
 
 /**
@@ -2185,8 +2375,8 @@ export async function solanaGetOnChainHistory(address: string): Promise<import('
             const pre  = preBalances.find(b => b.mint === stakeMint && b.owner === address);
             const post = postBalances.find(b => b.mint === stakeMint && b.owner === address);
             amount = Math.abs((post?.uiTokenAmount?.uiAmount ?? 0) - (pre?.uiTokenAmount?.uiAmount ?? 0));
-          } else if (type === 'claim') {
-            // Claim: reward_vault → user's reward-token ATA.
+          } else if (type === 'claim' || type === 'team_bonus') {
+            // Claim / Team Target Reward: reward_vault → user's reward-token ATA.
             // Pre-balance may be missing (ATA created on first claim) — treat as 0.
             const pre  = preBalances.find(b => b.mint === rewardMint && b.owner === address);
             const post = postBalances.find(b => b.mint === rewardMint && b.owner === address);
@@ -2206,6 +2396,7 @@ export async function solanaGetOnChainHistory(address: string): Promise<import('
             claim:    'Claimed rewards on Solana',
             compound: 'Compounded rewards on Solana',
             unstake:  'Unstaked FBiT on Solana',
+            team_bonus: 'Team Target Reward claimed',
           };
 
           records.push({
@@ -2423,6 +2614,7 @@ export async function jupiterExecuteSwap(quote: JupiterQuote): Promise<{ txHash:
 
   const txBytes = Uint8Array.from(atob(swapData.swapTransaction), c => c.charCodeAt(0));
   const tx = VersionedTransaction.deserialize(txBytes);
+  assertSafeJupiterTx(tx, owner, quote.outputMint, Object.values(JUPITER_FEE_ACCOUNTS));
 
   const signedTx: VersionedTransaction = await wrapSolanaSign(() => wallet.signTransaction(tx));
   const rawTx = signedTx.serialize();

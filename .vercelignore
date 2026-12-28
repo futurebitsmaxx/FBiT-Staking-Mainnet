@@ -1,0 +1,12 @@
+# CLI deploys upload only the web app (Vercel Root Directory = web).
+# Never upload contracts, keypairs, binaries or local env files.
+/*
+!/web
+/web/node_modules
+/web/.next
+/web/.vercel
+/web/.env*
+**/*keypair*.json
+**/id.json*
+**/*.pem
+**/*.key
