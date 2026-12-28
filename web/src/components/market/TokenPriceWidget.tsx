@@ -80,7 +80,7 @@ export default function TokenPriceWidget() {
               <span className="font-display font-bold text-lg text-text-primary">
                 ${Number(bestPair.priceUsd).toFixed(4)}
               </span>
-              <PriceChange pct={source === 'geckoterminal' ? bestPair.priceChange24h : null} />
+              <PriceChange pct={bestPair.has24h ? bestPair.priceChange24h : null} />
             </div>
           )}
         </div>
@@ -155,7 +155,7 @@ export default function TokenPriceWidget() {
 
               {/* 24h change */}
               <span className="hidden sm:flex justify-end">
-                <PriceChange pct={source === 'geckoterminal' ? pair.priceChange24h : null} />
+                <PriceChange pct={pair.has24h ? pair.priceChange24h : null} />
               </span>
 
               {/* Volume */}

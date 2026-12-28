@@ -1,9 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import { shortenAddress } from '@/lib/utils';
 import { useTokenPrice } from '@/hooks/useTokenPrice';
+import { getMintSupply } from '@/lib/onchainRead';
 import Reveal from './Reveal';
 
 const FBIT_MINT = '5uJ8rkiqEs5uzERCqVw9a1eC6BkP54MZAF3D229dyoME';
@@ -19,7 +20,8 @@ function formatPrice(n: number): string {
 }
 
 const STATS = [
-  { icon: '🪙', label: 'Total Supply',   value: '250M',       sub: 'FBiT, fixed forever' },
+  // index 0 is replaced with the LIVE mint supply below
+  { icon: '🪙', label: 'Current Supply', value: '···',        sub: 'of 250M max — only goes down' },
   { icon: '🔢', label: 'Decimals',       value: '9',          sub: 'SPL token precision' },
   { icon: '🔒', label: 'Mint Authority', value: 'Renounced',  sub: 'No new tokens, ever' },
   { icon: '💧', label: 'Liquidity',      value: '100%',       sub: 'Locked / burned' },
@@ -31,7 +33,22 @@ export default function LandingToken() {
   const price = pair ? parseFloat(pair.priceUsd) : null;
   // On-chain fallback can't derive a real 24h change from one snapshot — hide
   // rather than show a hardcoded "0.00%" that would look like a real reading.
-  const change = pair && source === 'geckoterminal' ? pair.priceChange24h : null;
+  const change = pair?.has24h ? pair.priceChange24h : null;
+
+  // Live supply (250M − everything burned). Shared + cached with the ticker / stats.
+  const [supply, setSupply] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getMintSupply().then((s) => { if (!cancelled) setSupply(s); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  const stats = STATS.map((s, i) => i === 0
+    ? {
+        ...s,
+        value: supply != null ? `${(supply / 1e6).toFixed(2)}M` : '250M max',
+        sub: supply != null ? `of 250M max · ${((250_000_000 - supply) / 1e6).toFixed(2)}M burned` : s.sub,
+      }
+    : s);
 
   return (
     <section id="token" className="max-w-4xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
@@ -85,7 +102,7 @@ export default function LandingToken() {
 
           {/* Stat grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {STATS.map((s) => (
+            {stats.map((s) => (
               <div key={s.label} className="rounded-xl bg-white/3 border border-white/10 px-4 py-3.5 text-center">
                 <div className="text-lg mb-1">{s.icon}</div>
                 <p className="font-display font-bold text-base sm:text-lg text-text-primary">{s.value}</p>

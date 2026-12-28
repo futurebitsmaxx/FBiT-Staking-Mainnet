@@ -35,7 +35,7 @@ const CHECKLIST = [
   {
     icon: '🔒',
     title: 'Mint Authority Renounced',
-    desc: 'No one — not even the FutureBit team — can ever mint new FBiT. 250,000,000 is the permanent, final supply.',
+    desc: 'No one — not even the FutureBit team — can ever mint new FBiT. 250,000,000 is the maximum supply, and burns only ever reduce it.',
     href: `https://solscan.io/token/${FBIT_MINT}`,
     linkLabel: 'Verify mint on Solscan',
   },
@@ -66,7 +66,7 @@ export default function TrustPage() {
   useEffect(() => {
     (async () => {
       try {
-        const { solanaFetchPlatformStats } = await import('@/lib/contracts/solana');
+        const { fetchPlatformStats: solanaFetchPlatformStats } = await import('@/lib/onchainRead');
         setStats(await solanaFetchPlatformStats());
       } finally {
         setLoadingStats(false);

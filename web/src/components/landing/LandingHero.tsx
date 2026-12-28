@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import AppLink from '@/components/AppLink';
 import ParticleGlobe from './ParticleGlobe';
 
 function useResponsiveGlobeSize(): number {
@@ -51,9 +52,9 @@ export default function LandingHero() {
         </p>
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4 animate-fade-in">
-          <Link href="/app" className="btn-primary text-base px-8 py-3.5 w-full sm:w-auto">
+          <AppLink href="/app" className="btn-primary text-base px-8 py-3.5 w-full sm:w-auto">
             Launch App →
-          </Link>
+          </AppLink>
           <a href="#stats" className="btn-secondary text-base px-8 py-3.5 w-full sm:w-auto">
             View Live Stats
           </a>

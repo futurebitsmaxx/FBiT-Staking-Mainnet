@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Connection, PublicKey } from '@solana/web3.js';
+import { PublicKey } from '@solana/web3.js';
 import { useAppStore } from '@/lib/store';
 import { NETWORK_CONFIG } from '@/lib/config';
+import { rpcCall } from '@/lib/onchainRead';
 
 const REFRESH_INTERVAL_MS = 30_000; // 30 s
 
@@ -17,6 +18,8 @@ export interface DexPair {
   liquidityUsd: number;
   txns24h: { buys: number; sells: number };
   url: string;
+  /** True when priceChange24h / volume24h are real 24h figures (not a 0 placeholder). */
+  has24h?: boolean;
 }
 
 export interface TokenPriceData {
@@ -87,6 +90,7 @@ function parseGeckoPools(data: any, network: string): DexPair[] {
           sells: Number(attr.transactions?.h24?.sells ?? 0),
         },
         url: `https://www.geckoterminal.com/${geckoNet}/pools/${poolAddr}`,
+        has24h: true,
       };
     })
     .sort((a, b) => {
@@ -122,6 +126,7 @@ function parseGeckoSearch(data: any, network: string): DexPair[] {
           sells: Number(attr.transactions?.h24?.sells ?? 0),
         },
         url: `https://www.geckoterminal.com/${geckoNet}/pools/${poolAddr}`,
+        has24h: true,
       };
     })
     .sort((a, b) => {
@@ -166,63 +171,98 @@ async function fetchSolUsdPrice(): Promise<number | null> {
       `https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/${SOL_MINT}`,
       { headers: { Accept: 'application/json' }, cache: 'no-store' }
     );
+    if (res.ok) {
+      const data = await res.json();
+      const price = Number(data?.data?.attributes?.token_prices?.[SOL_MINT]);
+      if (Number.isFinite(price) && price > 0) return price;
+    }
+  } catch { /* fall through to Jupiter */ }
+  // Backup: GeckoTerminal rate-limits (HTTP 429) under bursts of visitors, which
+  // used to blank the price everywhere. Jupiter's price API is independent.
+  try {
+    const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${SOL_MINT}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
     if (!res.ok) return null;
     const data = await res.json();
-    const price = Number(data?.data?.attributes?.token_prices?.[SOL_MINT]);
+    const price = Number(data?.[SOL_MINT]?.usdPrice);
     return Number.isFinite(price) && price > 0 ? price : null;
   } catch {
     return null;
   }
 }
 
+// The pool's mints / vault addresses never change — read the pool account once.
+let poolLayout: { tokenAMint: string; tokenBMint: string; vaults: [string, string] } | null = null;
+
+async function getPoolLayout() {
+  if (poolLayout) return poolLayout;
+  const info = await rpcCall<{ value: { owner: string; data: [string, string] } | null }>(
+    'getAccountInfo', [PINNED_FBIT_POOL, { encoding: 'base64', commitment: 'confirmed' }],
+  );
+  if (!info?.value || info.value.owner !== METEORA_POOL_OWNER) return null;
+  // Meteora cp-amm Pool layout (offsets incl. the 8-byte discriminator),
+  // verified against this pool's on-chain bytes:
+  //   168 token_a_mint, 200 token_b_mint, 232 token_a_vault, 264 token_b_vault
+  const bin = atob(info.value.data[0]);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  const key = (o: number) => new PublicKey(buf.subarray(o, o + 32)).toBase58();
+  poolLayout = { tokenAMint: key(168), tokenBMint: key(200), vaults: [key(232), key(264)] };
+  return poolLayout;
+}
+
 async function fetchOnChainPoolPrice(): Promise<DexPair | null> {
   try {
-    const connection = new Connection(NETWORK_CONFIG.solana.rpcUrl, 'confirmed');
-    const poolPubkey  = new PublicKey(PINNED_FBIT_POOL);
-    const poolInfo    = await connection.getAccountInfo(poolPubkey);
-    if (!poolInfo || poolInfo.owner.toBase58() !== METEORA_POOL_OWNER) return null;
+    const layout = await getPoolLayout();
+    if (!layout) return null;
 
-    // Meteora cp-amm Pool account layout (offsets after the 8-byte discriminator),
-    // verified directly against this pool's on-chain bytes this session:
-    //   168 token_a_mint, 200 token_b_mint, 232 token_a_vault, 264 token_b_vault
-    const buf = poolInfo.data;
-    const tokenAMint  = new PublicKey(buf.subarray(168, 200)).toBase58();
-    const tokenBMint  = new PublicKey(buf.subarray(200, 232)).toBase58();
-    const tokenAVault = new PublicKey(buf.subarray(232, 264));
-    const tokenBVault = new PublicKey(buf.subarray(264, 296));
-
-    const [vaultABal, vaultBBal, solUsd] = await Promise.all([
-      connection.getTokenAccountBalance(tokenAVault),
-      connection.getTokenAccountBalance(tokenBVault),
+    // Both vault balances in ONE RPC call, in parallel with the SOL price and
+    // GeckoTerminal's 24h stats for the same pool (price itself stays on-chain).
+    const [vaults, solUsd, gecko] = await Promise.all([
+      rpcCall<{ value: Array<{ data: { parsed: { info: { tokenAmount: { uiAmount: number | null } } } } } | null> }>(
+        'getMultipleAccounts', [layout.vaults, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+      ),
       fetchSolUsdPrice(),
+      fetchGeckoMultiPools('solana', [PINNED_FBIT_POOL]).catch(() => [] as DexPair[]),
     ]);
     if (!solUsd) return null;
 
-    const aAmount = vaultABal.value.uiAmount ?? 0;
-    const bAmount = vaultBBal.value.uiAmount ?? 0;
+    const amt = (i: number) => vaults?.value?.[i]?.data?.parsed?.info?.tokenAmount?.uiAmount ?? 0;
+    const aAmount = amt(0);
+    const bAmount = amt(1);
     // Whichever side is native SOL sets the USD anchor for the whole pool.
-    const solAmount  = tokenAMint === SOL_MINT ? aAmount : (tokenBMint === SOL_MINT ? bAmount : null);
-    const fbitAmount = tokenAMint === SOL_MINT ? bAmount : aAmount;
+    const solAmount  = layout.tokenAMint === SOL_MINT ? aAmount : (layout.tokenBMint === SOL_MINT ? bAmount : null);
+    const fbitAmount = layout.tokenAMint === SOL_MINT ? bAmount : aAmount;
     if (solAmount === null || fbitAmount <= 0) return null;
 
-    const solValueUsd   = solAmount * solUsd;
-    const fbitPriceUsd  = solValueUsd / fbitAmount;
-    const liquidityUsd  = solValueUsd * 2; // balanced pool — both sides worth roughly the same
+    const solValueUsd = solAmount * solUsd;
+    const g = gecko.find(p => p.pairAddress === PINNED_FBIT_POOL);
 
     return {
       dexId:          'Meteora',
       pairAddress:    PINNED_FBIT_POOL,
       quoteSymbol:    'SOL',
-      priceUsd:       fbitPriceUsd.toString(),
-      priceChange24h: 0, // not derivable from a single on-chain snapshot
-      volume24h:      0,
-      liquidityUsd,
-      txns24h: { buys: 0, sells: 0 },
+      priceUsd:       (solValueUsd / fbitAmount).toString(),
+      // 24h figures can't come from one on-chain snapshot — taken from
+      // GeckoTerminal's history for this same pool when it has them.
+      priceChange24h: g ? g.priceChange24h : 0,
+      volume24h:      g ? g.volume24h : 0,
+      liquidityUsd:   solValueUsd * 2, // balanced pool — both sides worth roughly the same
+      txns24h:        g ? g.txns24h : { buys: 0, sells: 0 },
       url: `https://www.geckoterminal.com/solana/pools/${PINNED_FBIT_POOL}`,
+      has24h:         !!g,
     };
   } catch {
     return null;
   }
+}
+
+// The token logo never changes — fetch it once per page load.
+let logoPromise: Promise<string | null> | null = null;
+function getTokenLogoOnce(network: string, tokenAddress: string): Promise<string | null> {
+  if (!logoPromise) logoPromise = fetchGeckoTokenLogo(network, tokenAddress).then(
+    (url) => { if (!url) logoPromise = null; return url; }, // retry next time if it failed
+  );
+  return logoPromise;
 }
 
 // Runs the actual GeckoTerminal fallback chain for one network and returns
@@ -237,9 +277,11 @@ async function fetchPriceData(network: string): Promise<TokenPriceData> {
   // Tried first — see fetchOnChainPoolPrice's comment for why GeckoTerminal
   // can't be trusted for this specific pool yet.
   if (network === 'solana') {
-    const onChainPair = await fetchOnChainPoolPrice();
+    const [onChainPair, logoUrl] = await Promise.all([
+      fetchOnChainPoolPrice(),
+      hasAddress ? getTokenLogoOnce('solana', tokenAddress) : Promise.resolve(null),
+    ]);
     if (onChainPair) {
-      const logoUrl = hasAddress ? await fetchGeckoTokenLogo('solana', tokenAddress) : null;
       return { pairs: [onChainPair], logoUrl, lastUpdated: Date.now(), isLoading: false, error: null, source: 'onchain' };
     }
   }
@@ -249,7 +291,7 @@ async function fetchPriceData(network: string): Promise<TokenPriceData> {
     try {
       const pairs = await fetchGeckoMultiPools('solana', FBIT_SOLANA_POOLS);
       if (pairs.length > 0) {
-        const logoUrl = hasAddress ? await fetchGeckoTokenLogo('solana', tokenAddress) : null;
+        const logoUrl = hasAddress ? await getTokenLogoOnce('solana', tokenAddress) : null;
         return { pairs, logoUrl, lastUpdated: Date.now(), isLoading: false, error: null, source: 'geckoterminal' };
       }
     } catch { /* fall through */ }
@@ -264,7 +306,7 @@ async function fetchPriceData(network: string): Promise<TokenPriceData> {
           `?page=1&include=dex`,
           { headers: { Accept: 'application/json' }, cache: 'no-store' }
         ),
-        fetchGeckoTokenLogo(network, tokenAddress),
+        getTokenLogoOnce(network, tokenAddress),
       ]);
 
       if (poolsRes.ok) {
@@ -336,8 +378,17 @@ export function useTokenPrice(): TokenPriceData & { refresh: () => void } {
 
   useEffect(() => {
     fetchPrice();
-    timerRef.current = setInterval(fetchPrice, REFRESH_INTERVAL_MS);
-    return () => { if (timerRef.current) clearInterval(timerRef.current); };
+    // Don't poll RPC / GeckoTerminal for a tab nobody is looking at; catch up
+    // immediately when it becomes visible again.
+    timerRef.current = setInterval(() => {
+      if (document.visibilityState !== 'hidden') fetchPrice();
+    }, REFRESH_INTERVAL_MS);
+    const onVisible = () => { if (document.visibilityState === 'visible') fetchPrice(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [fetchPrice]);
 
   return { ...state, refresh: fetchPrice };

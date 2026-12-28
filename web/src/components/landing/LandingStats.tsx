@@ -69,7 +69,7 @@ export default function LandingStats() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { solanaFetchPlatformStats } = await import('@/lib/contracts/solana');
+      const { fetchPlatformStats: solanaFetchPlatformStats } = await import('@/lib/onchainRead');
       setStats(await solanaFetchPlatformStats().catch(() => null));
     } finally {
       setLoading(false);

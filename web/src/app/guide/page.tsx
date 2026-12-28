@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import AppLink from '@/components/AppLink';
 import LandingHeader from '@/components/landing/LandingHeader';
 import Reveal from '@/components/landing/Reveal';
 
@@ -153,9 +154,9 @@ export default function GuidePage() {
 
         <Reveal>
           <div className="text-center mt-12">
-            <Link href="/app" className="btn-primary text-base px-8 py-3.5 inline-block">
+            <AppLink href="/app" className="btn-primary text-base px-8 py-3.5 inline-block">
               Launch App →
-            </Link>
+            </AppLink>
           </div>
         </Reveal>
       </main>

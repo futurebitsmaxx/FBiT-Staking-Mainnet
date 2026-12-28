@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import AppLink from '@/components/AppLink';
 
 const NAV_LINKS = [
   { href: '#stats',      label: 'Stats' },
@@ -140,9 +141,9 @@ export default function LandingHeader() {
               🎉 We're Live
             </Link>
             <ResourcesDropdown />
-            <Link href="/app" className="btn-primary text-xs sm:text-sm px-4 sm:px-6 py-2 sm:py-2.5">
+            <AppLink href="/app" className="btn-primary text-xs sm:text-sm px-4 sm:px-6 py-2 sm:py-2.5">
               Launch App
-            </Link>
+            </AppLink>
 
             {/* Menu toggle — covers everything below xl */}
             <button

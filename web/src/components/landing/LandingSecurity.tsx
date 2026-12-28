@@ -13,7 +13,7 @@ const POINTS = [
   {
     icon: '🪙',
     title: 'Fixed Supply, No Minting',
-    desc: 'Mint authority has been renounced on-chain. The 250,000,000 FBiT supply is permanent — no new tokens can ever be created.',
+    desc: 'Mint authority has been renounced on-chain. 250,000,000 FBiT is the maximum supply — no new tokens can ever be created, and burns only shrink it.',
     color: 'text-accent-cyan',
   },
   {

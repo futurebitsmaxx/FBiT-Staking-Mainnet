@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import AppLink from '@/components/AppLink';
 import { useTokenPrice } from '@/hooks/useTokenPrice';
 
 const TOTAL_SUPPLY = 250_000_000;
@@ -120,7 +121,7 @@ export default function LaunchCelebration() {
   const price     = pair ? parseFloat(pair.priceUsd) : null;
   // On-chain fallback can't derive a real 24h change from one snapshot — hide
   // rather than show a hardcoded "0.00%" that would look like a real reading.
-  const change    = pair && source === 'geckoterminal' ? pair.priceChange24h : null;
+  const change    = pair?.has24h ? pair.priceChange24h : null;
   const marketCap = price != null ? price * TOTAL_SUPPLY : null;
 
   useEffect(() => {
@@ -203,9 +204,9 @@ export default function LaunchCelebration() {
         </div>
 
         <div className="flex items-center gap-4 flex-wrap justify-center">
-          <Link href="/app" className="text-sm font-display text-text-secondary hover:text-text-primary transition-colors">
+          <AppLink href="/app" className="text-sm font-display text-text-secondary hover:text-text-primary transition-colors">
             Launch App →
-          </Link>
+          </AppLink>
           <span className="text-white/15">·</span>
           <a
             href={TWEET_URL}

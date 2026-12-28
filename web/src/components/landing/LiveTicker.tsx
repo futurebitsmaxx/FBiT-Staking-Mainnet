@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useTokenPrice } from '@/hooks/useTokenPrice';
 import { NETWORK_CONFIG } from '@/lib/config';
+import { getMintSupply } from '@/lib/onchainRead';
 
 const TOTAL_SUPPLY = 250_000_000;
 // Every visitor on the highest-traffic page hits this — and it shares the
@@ -103,18 +104,12 @@ function useMintSupply(): number | null {
     let cancelled = false;
 
     async function load() {
-      const mint = NETWORK_CONFIG.solana.stakeTokenAddress;
-      if (!mint) return;
+      if (!NETWORK_CONFIG.solana.stakeTokenAddress) return;
+      if (document.visibilityState === 'hidden') return; // don't poll a background tab
       try {
-        const res = await fetch(NETWORK_CONFIG.solana.rpcUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 'supply', method: 'getTokenSupply', params: [mint] }),
-        });
-        if (!res.ok) return;
-        const json = await res.json();
-        const s = Number(json?.result?.value?.uiAmountString);
-        if (!cancelled && Number.isFinite(s) && s > 0 && s <= TOTAL_SUPPLY) setSupply(s);
+        // Shared + cached with the stats sections on the page → one RPC call, not two.
+        const s = await getMintSupply();
+        if (!cancelled) setSupply(s);
       } catch {
         /* keep the last good value / stay hidden */
       }
@@ -142,7 +137,7 @@ export default function LiveTicker() {
   // The on-chain fallback source can't derive a real 24h change from a single
   // snapshot — it hardcodes 0, which would otherwise render as a confident-looking
   // "▲ 0.00%" instead of the "we don't know yet" it actually means.
-  const change    = pair && source === 'geckoterminal' ? pair.priceChange24h : null;
+  const change    = pair?.has24h ? pair.priceChange24h : null;
   const liquidity = pair ? pair.liquidityUsd : null;
   // Market cap on the live (post-burn) supply; 250M only until the supply loads.
   const marketCap = price != null ? price * (supply ?? TOTAL_SUPPLY) : null;

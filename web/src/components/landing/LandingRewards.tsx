@@ -54,7 +54,7 @@ export default function LandingRewards() {
             <div className="flex items-center justify-between mb-1">
               <h3 className="font-display font-semibold text-lg">10-Level Referral Program</h3>
               <span className="px-2.5 py-1 rounded-full text-xs font-display font-bold bg-accent-cyan/15 text-accent-cyan border border-accent-cyan/30">
-                {TOTAL_REFERRAL_PCT.toFixed(1)}% total
+                {Number(TOTAL_REFERRAL_PCT.toFixed(2))}% total
               </span>
             </div>
             <p className="text-text-muted text-xs mb-5 leading-relaxed">
@@ -88,7 +88,7 @@ export default function LandingRewards() {
             <div className="flex items-center justify-between mb-1">
               <h3 className="font-display font-semibold text-lg">Claim Referral</h3>
               <span className="px-2.5 py-1 rounded-full text-xs font-display font-bold bg-brand-500/15 text-brand-400 border border-brand-500/30">
-                up to {TOTAL_CLAIM_REFERRAL_PCT.toFixed(1)}%
+                up to {Number(TOTAL_CLAIM_REFERRAL_PCT.toFixed(2))}%
               </span>
             </div>
             <p className="text-text-muted text-xs mb-5 leading-relaxed">

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import AppLink from '@/components/AppLink';
 
 export const metadata: Metadata = {
   title: 'Privacy Policy',
@@ -21,13 +22,13 @@ export default function PrivacyPage() {
             <img src="/logo.png" alt="FBiT logo" style={{ width: 36, height: 36, borderRadius: 10, objectFit: 'cover' }} />
             <span style={{ fontWeight: 700, fontSize: 18, color: '#f1f5f9' }}>FBiT Staking</span>
           </Link>
-          <Link href="/app" style={{
+          <AppLink href="/app" style={{
             padding: '8px 20px', borderRadius: 8,
             background: 'rgba(0,230,118,0.1)', border: '1px solid rgba(0,230,118,0.2)',
             color: '#00E676', textDecoration: 'none', fontSize: 14, fontWeight: 500,
           }}>
             Launch App
-          </Link>
+          </AppLink>
         </div>
       </header>
 
@@ -122,7 +123,7 @@ export default function PrivacyPage() {
         <div style={{ marginTop: 64, paddingTop: 32, borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', gap: 24, flexWrap: 'wrap' }}>
           <Link href="/about" style={{ color: '#64748b', textDecoration: 'none', fontSize: 14 }}>About Us</Link>
           <Link href="/terms" style={{ color: '#64748b', textDecoration: 'none', fontSize: 14 }}>Terms & Conditions</Link>
-          <Link href="/app" style={{ color: '#64748b', textDecoration: 'none', fontSize: 14 }}>Launch App</Link>
+          <AppLink href="/app" style={{ color: '#64748b', textDecoration: 'none', fontSize: 14 }}>Launch App</AppLink>
         </div>
       </main>
     </div>

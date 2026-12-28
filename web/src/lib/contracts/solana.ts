@@ -20,6 +20,7 @@ import { assertSafeJupiterTx } from './swapGuard';
 import { NETWORK_CONFIG } from '@/lib/config';
 import { appKitModal, solanaWalletProvider, connectedSolanaAddress } from '@/lib/reown';
 import type { PlatformStats, StakeEntry, UserAccount, ReferralInfo } from '@/types';
+import { fetchPlatformStats, setRpcFetch } from '@/lib/onchainRead';
 
 // Anchor discriminators: sha256("account:<Name>")[0..8] and sha256("global:<name>")[0..8]
 // Computed offline — deterministic from names in the deployed program.
@@ -527,125 +528,14 @@ export async function solanaIsPlatformInitialized(): Promise<boolean> {
  *   419 referral_percentages  u64[10] (80)
  *   499 last_release_time     i64 (8)
  */
-/** FBiT's fixed initial supply (mint authority renounced — can never grow). */
-const FBIT_INITIAL_SUPPLY = 250_000_000;
-
+/**
+ * Platform stats now live in the lightweight '@/lib/onchainRead' module (no
+ * wallet / Anchor imports, so public pages can read them without loading the
+ * WalletConnect kit). In the app we always read fresh — this runs after every
+ * transaction — but concurrent callers still share one in-flight request.
+ */
 export async function solanaFetchPlatformStats(): Promise<PlatformStats | null> {
-  try {
-    const connection = getRpcConnection();
-    const [pda] = platformPda();
-    const info = await connection.getAccountInfo(pda);
-    if (!info) return null;
-    const d = info.data;
-
-    const u64 = (off: number) => d.readBigUInt64LE(off);
-    const i64 = (off: number) => d.readBigInt64LE(off);
-    const u64ToNum = (off: number) => Number(u64(off));
-    const toFBiT = (off: number) => Number(u64(off)) / Number(SCALE);
-
-    const totalStakedRaw     = u64(120);
-    const annualEmissionRaw  = u64(403);
-    const totalReserve       = toFBiT(379);
-    const totalEmissionReleased = toFBiT(387);
-    const emissionStartTime  = Number(i64(395));
-    const lastReleaseTimeRaw = i64(499);
-    const lastReleaseTime    = lastReleaseTimeRaw !== 0n ? Number(lastReleaseTimeRaw) : emissionStartTime;
-    const annualEmission     = toFBiT(403);
-    const totalStaked        = toFBiT(120);
-
-    // Live dynamic APY: annualEmission / totalStaked × 10000 (bps), same formula as on-chain.
-    // Falls back to baseApy[0] when emission or total_staked is zero.
-    const baseApy0 = u64ToNum(145);
-    let effectiveAPY = Math.min(30_000, Math.max(1_000, baseApy0 || 1_000));
-    if (annualEmissionRaw > 0n && totalStakedRaw > 0n) {
-      const raw = (annualEmissionRaw * 10_000n) / totalStakedRaw;
-      effectiveAPY = Math.min(30_000, Math.max(1_000, Number(raw)));
-    }
-
-    // Calculate releasable emission: proportional to elapsed time since the LAST
-    // release, not since emission_start_time — stays correct even if annual_emission
-    // changes mid-flight (see release_emission's doc comment in lib.rs).
-    let releasableEmission = 0;
-    if (annualEmission > 0 && emissionStartTime > 0 && totalReserve > 0) {
-      const now         = Math.floor(Date.now() / 1000);
-      const elapsed     = Math.max(0, now - lastReleaseTime);
-      const secondsYear = 365 * 24 * 3600;
-      releasableEmission = Math.max(0, Math.min(totalReserve, annualEmission * (elapsed / secondsYear)));
-    }
-
-    // Team tiers: since v5.2 the contract applies its fixed tier table (target ×2,
-    // % ÷2) before every claim, and rewrites the Platform copy on any stake /
-    // compound / unstake / claim / syncTeamTiers. So the fixed table IS the rule —
-    // the on-chain copy (offsets 153/233) can lag behind it until the next such tx.
-    const { TEAM_TARGET_TIERS: STATIC_TIERS } = await import('@/types');
-    const teamTiers: import('@/types').PlatformStats['teamTiers'] = STATIC_TIERS.map((t) => ({
-      tier: t.tier, label: t.label, color: t.color,
-      minTeamStaked: t.minTeamStaked,
-      bonusBps: t.bonusBps,
-      bonusPercentage: t.bonusBps / 100,
-    }));
-
-    const referralPercentages = Array.from({ length: 10 }, (_, i) => u64ToNum(419 + i * 8));
-
-    // Burn: Platform.total_burned (@313) only counts burns made BY the staking
-    // program (claim / compound). Tokens burned any other way (e.g. a holder or
-    // the team burning directly from a wallet) never touch that counter, so the
-    // true on-chain figure is the fixed 250M initial supply minus the mint's live
-    // supply. Mint authority is renounced, so supply can only ever go down.
-    const stakingBurned = toFBiT(313);
-    let totalBurned = stakingBurned;
-    let currentSupply: number | undefined;
-    try {
-      const mint = new PublicKey(d.subarray(72, 104));
-      const sup = await connection.getTokenSupply(mint);
-      const s = Number(sup.value.uiAmountString);
-      if (Number.isFinite(s) && s > 0 && s <= FBIT_INITIAL_SUPPLY) {
-        currentSupply = s;
-        totalBurned = Math.max(stakingBurned, FBIT_INITIAL_SUPPLY - s);
-      }
-    } catch (e) {
-      console.warn('[solanaFetchPlatformStats] mint supply unavailable, showing staking burns only:', e);
-    }
-
-    // v5 Team Target safety fields (zero until the v5 program has run once):
-    // v5_activated_at @507, team_window_start @515, budget @523, paid @531, total @539.
-    const hasV5 = d.length >= 547;
-    const v5ActivatedAt   = hasV5 ? Number(i64(507)) : 0;
-    const teamWindowStart = hasV5 ? Number(i64(515)) : 0;
-
-    return {
-      totalStaked,
-      totalUsers:            u64ToNum(128),
-      rewardPoolBalance:     toFBiT(136),
-      rewardRate:            u64ToNum(104),
-      referralRewardRate:    u64ToNum(112),
-      isPaused:              d[144] === 1,
-      totalBurned,
-      stakingBurned,
-      otherBurned:           Math.max(0, totalBurned - stakingBurned),
-      currentSupply,
-      annualEmission,
-      burnBps:               u64ToNum(411),
-      effectiveAPY,
-      isRenounced:           d[337] === 1,
-      feeRecipient:          new PublicKey(d.subarray(338, 370)).toBase58(),
-      totalFeesCollected:    toFBiT(370),
-      totalReserve,
-      emissionStartTime,
-      totalEmissionReleased,
-      releasableEmission,
-      teamTiers,
-      referralPercentages: referralPercentages.some(v => v > 0) ? referralPercentages : undefined,
-      v5ActivatedAt,
-      teamWindowStart,
-      teamWindowBudget:     hasV5 ? toFBiT(523) : 0,
-      teamWindowPaid:       hasV5 ? toFBiT(531) : 0,
-      teamRewardsPaidTotal: hasV5 ? toFBiT(539) : 0,
-    };
-  } catch (err) {
-    console.warn('[solanaFetchPlatformStats] failed:', err);
-    return null;
-  }
+  return fetchPlatformStats({ fresh: true });
 }
 
 export async function solanaIsRegistered(owner: PublicKey): Promise<boolean> {
@@ -1828,6 +1718,9 @@ function rpcFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     _rpcPump();
   });
 }
+
+// Route onchainRead's calls through the same rate limiter while the app is loaded.
+setRpcFetch(rpcFetch as typeof fetch);
 
 export function getRpcConnection(): Connection {
   return new Connection(READ_RPC, { commitment: 'confirmed', fetch: rpcFetch });
