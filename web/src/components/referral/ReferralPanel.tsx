@@ -104,6 +104,36 @@ export default function ReferralPanel() {
     directReferrals: number; referrer: string | null; registeredAt: number;
   } | null>(null);
 
+  // Referral rewards are paid into this wallet's FBiT token account. If it was
+  // closed, the contract skips this wallet's share for good — so offer to recreate it.
+  const [rewardAccountMissing, setRewardAccountMissing] = useState(false);
+  const [creatingAccount, setCreatingAccount]           = useState(false);
+  useEffect(() => {
+    setRewardAccountMissing(false);
+    if (!solanaAddress) return;
+    let cancelled = false;
+    import('@/lib/contracts/solana')
+      .then(s => s.solanaIsRewardAccountMissing(solanaAddress))
+      .then(missing => { if (!cancelled) setRewardAccountMissing(missing); })
+      .catch(() => {}); // unknown — don't show a false warning
+    return () => { cancelled = true; };
+  }, [solanaAddress]);
+
+  const handleCreateRewardAccount = async () => {
+    setCreatingAccount(true);
+    try {
+      const { solanaCreateRewardAccount } = await import('@/lib/contracts/solana');
+      await solanaCreateRewardAccount();
+      setRewardAccountMissing(false);
+      toast.success('✓ FBiT account created — you can receive referral rewards again.');
+    } catch (err) {
+      const { sanitizeErrorMessage } = await import('@/lib/security');
+      toast.error(sanitizeErrorMessage(err));
+    } finally {
+      setCreatingAccount(false);
+    }
+  };
+
   const handleLookup = useCallback(async () => {
     const addr = lookupInput.trim();
     setLookupError(null);
@@ -336,6 +366,21 @@ export default function ReferralPanel() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 animate-fade-in">
+      {rewardAccountMissing && (
+        <div className="glass-card border border-accent-amber/40 bg-accent-amber/5 flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex-1">
+            <p className="font-display font-semibold text-accent-amber text-sm">Referral rewards can&apos;t reach this wallet</p>
+            <p className="text-text-muted text-xs mt-0.5">
+              Your wallet has no FBiT token account, so your share is skipped each time a referral stakes or claims.
+              Create it once (a small SOL deposit) and don&apos;t close it with wallet-cleaner tools.
+            </p>
+          </div>
+          <button type="button" onClick={handleCreateRewardAccount} disabled={creatingAccount} className="btn-primary px-4 py-2 text-sm whitespace-nowrap disabled:opacity-40">
+            {creatingAccount ? 'Creating…' : 'Create FBiT account'}
+          </button>
+        </div>
+      )}
+
       {/* Referral Link */}
       <div className="glass-card bg-linear-to-br from-accent-purple/5 to-brand-500/5">
         <div className="flex items-center justify-between mb-3">

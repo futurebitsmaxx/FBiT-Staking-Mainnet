@@ -680,19 +680,24 @@ export async function solanaStake(
   // struct — see solanaClaimRewards/solanaCompoundRewards for the same pattern).
   // MUST succeed or stake goes to wrong account / fails the on-chain constraint.
   let adminStakeAccount: import('@solana/web3.js').PublicKey;
+  let feeOwner: PublicKey;
   try {
     const [pda] = platformPda();
     const platformData: any = await (program.account as any).platform.fetch(pda);
     if (platformData.isRenounced && platformData.feeRecipient) {
       const feeRecipientKey = new PublicKey(platformData.feeRecipient.toString());
+      feeOwner = feeRecipientKey;
       adminStakeAccount = ata(stakeMint, feeRecipientKey);
     } else {
       const authorityKey = new PublicKey(platformData.authority.toString());
+      feeOwner = authorityKey;
       adminStakeAccount = ata(stakeMint, authorityKey);
     }
   } catch (e) {
     throw new Error(`Failed to fetch platform authority — please retry. (${(e as Error).message})`);
   }
+
+  await ensureTokenAccounts(stakeMint, [feeOwner]);
 
   const [stakeEntryAccPda] = stakeEntryPda(owner, stakeId);
 
@@ -886,14 +891,13 @@ export async function solanaClaimRewards(
   // Resolve the admin/fee-recipient account (0.01% fee) from the platform state
   // fetched above — the authority's ATA normally, or the fee_recipient's ATA
   // after renouncement (the fee still applies post-renounce).
-  let adminRewardAccount = userTokenAcc; // fallback
-  if (fetchedPlatform.isRenounced && fetchedPlatform.feeRecipient) {
-    const feeRecipientKey = new PublicKey(fetchedPlatform.feeRecipient.toString());
-    adminRewardAccount = ata(rewardMint, feeRecipientKey);
-  } else {
-    const authorityKey = new PublicKey(fetchedPlatform.authority.toString());
-    adminRewardAccount = ata(rewardMint, authorityKey);
-  }
+  const feeOwner = new PublicKey(
+    (fetchedPlatform.isRenounced && fetchedPlatform.feeRecipient
+      ? fetchedPlatform.feeRecipient
+      : fetchedPlatform.authority).toString(),
+  );
+  const adminRewardAccount = ata(rewardMint, feeOwner);
+  await ensureTokenAccounts(rewardMint, [feeOwner, owner]);
 
   // Bundle releaseEmission as a pre-instruction so reward pool is topped up
   // in the same transaction — no extra wallet popup needed.
@@ -974,14 +978,13 @@ export async function solanaCompoundRewards(
   // Resolve the admin/fee-recipient account (0.01% fee) from the platform state
   // fetched above — the authority's ATA normally, or the fee_recipient's ATA
   // after renouncement (the fee still applies post-renounce).
-  let adminRewardAccount = ata(rewardMint, owner); // fallback
-  if (fetchedPlatform.isRenounced && fetchedPlatform.feeRecipient) {
-    const feeRecipientKey = new PublicKey(fetchedPlatform.feeRecipient.toString());
-    adminRewardAccount = ata(rewardMint, feeRecipientKey);
-  } else {
-    const authorityKey = new PublicKey(fetchedPlatform.authority.toString());
-    adminRewardAccount = ata(rewardMint, authorityKey);
-  }
+  const feeOwner = new PublicKey(
+    (fetchedPlatform.isRenounced && fetchedPlatform.feeRecipient
+      ? fetchedPlatform.feeRecipient
+      : fetchedPlatform.authority).toString(),
+  );
+  const adminRewardAccount = ata(rewardMint, feeOwner);
+  await ensureTokenAccounts(rewardMint, [feeOwner]);
 
   // Pass already-fetched platform to avoid an extra RPC call that could fail silently.
   const releaseIx = await buildReleaseIxIfReady(program, fetchedPlatform);
@@ -1048,20 +1051,25 @@ export async function solanaUnstake(stakeId: number): Promise<{ txHash: string }
   // struct — see solanaStake/solanaClaimRewards/solanaCompoundRewards for the
   // same pattern). MUST succeed or unstake fails the on-chain constraint.
   let adminStakeAccount: PublicKey;
+  let feeOwner: PublicKey;
   let v5ActivatedAt = 0;
   try {
     const platformData: any = await (program.account as any).platform.fetch(platPda);
     v5ActivatedAt = platformData.v5ActivatedAt ? Number(platformData.v5ActivatedAt) : 0;
     if (platformData.isRenounced && platformData.feeRecipient) {
       const feeRecipientKey = new PublicKey(platformData.feeRecipient.toString());
+      feeOwner = feeRecipientKey;
       adminStakeAccount = ata(stakeMint, feeRecipientKey);
     } else {
       const authorityKey = new PublicKey(platformData.authority.toString());
+      feeOwner = authorityKey;
       adminStakeAccount = ata(stakeMint, authorityKey);
     }
   } catch (e) {
     throw new Error(`Failed to fetch platform authority — please retry. (${(e as Error).message})`);
   }
+
+  await ensureTokenAccounts(stakeMint, [feeOwner, owner]);
 
   // Full upline (one UserAccount PDA per level, up to 10) — REQUIRED for entries
   // made under v5: the contract removes this stake from every ancestor's Team
@@ -1164,20 +1172,74 @@ async function ownRewardAtaPreIxs(owner: PublicKey): Promise<TransactionInstruct
 
 /** Idempotent "create my FBiT token account" — the reward lands there. */
 function createOwnRewardAtaIx(owner: PublicKey): TransactionInstruction {
-  const rewardMint   = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
-  const userTokenAcc = ata(rewardMint, owner);
+  return createAtaIx(owner, owner, new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress));
+}
+
+/** Idempotent "create `accountOwner`'s token account for `mint`", rent paid by `payer`. */
+function createAtaIx(payer: PublicKey, accountOwner: PublicKey, mint: PublicKey): TransactionInstruction {
   return new TransactionInstruction({
     programId: ASSOCIATED_TOKEN_PROGRAM_ID,
     keys: [
-      { pubkey: owner,                   isSigner: true,  isWritable: true  },
-      { pubkey: userTokenAcc,            isSigner: false, isWritable: true  },
-      { pubkey: owner,                   isSigner: false, isWritable: false },
-      { pubkey: rewardMint,              isSigner: false, isWritable: false },
+      { pubkey: payer,                   isSigner: true,  isWritable: true  },
+      { pubkey: ata(mint, accountOwner), isSigner: false, isWritable: true  },
+      { pubkey: accountOwner,            isSigner: false, isWritable: false },
+      { pubkey: mint,                    isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: TOKEN_PROGRAM_ID,        isSigner: false, isWritable: false },
     ],
     data: Buffer.from([1]), // CreateIdempotent
   });
+}
+
+/**
+ * Creates any missing FBiT token account among `owners`, in its own small
+ * transaction, before the main one is built. No-op (and no wallet popup) when
+ * they all exist.
+ *
+ * The program requires the fee recipient's token account on every stake / claim
+ * / compound / unstake, and the caller's own on claim / unstake. If either was
+ * closed (wallet "cleaner" tools close them), the transaction fails with
+ * AccountNotInitialized — a closed fee account blocked ALL users on 2026-12-28.
+ * Creating a token account is permissionless, so any user can repair it.
+ *
+ * Separate transaction on purpose: a stake with a 10-level upline is already
+ * ~1150 of the 1232 bytes allowed, so the extra instruction would not fit.
+ */
+async function ensureTokenAccounts(mint: PublicKey, owners: PublicKey[]): Promise<void> {
+  const payer      = getOwner();
+  const connection = getRpcConnection();
+  const unique     = owners.filter((o, i) => owners.findIndex(x => x.equals(o)) === i);
+  const infos      = await connection.getMultipleAccountsInfo(unique.map(o => ata(mint, o)));
+  const missing    = unique.filter((_, i) => !infos[i]);
+  if (missing.length === 0) return;
+
+  const [rent, balance] = await Promise.all([
+    connection.getMinimumBalanceForRentExemption(165), // SPL token account size
+    connection.getBalance(payer),
+  ]);
+  if (balance < rent * missing.length + 5_000) {
+    throw new Error('Insufficient funds: SOL is needed to create the FBiT token account.');
+  }
+
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const tx = new Transaction({ feePayer: payer, recentBlockhash: blockhash });
+  for (const o of missing) tx.add(createAtaIx(payer, o, mint));
+
+  const signedTx  = await wrapSolanaSign(() => getSolanaWallet().signTransaction(tx));
+  const signature = await connection.sendRawTransaction(signedTx.serialize(), { preflightCommitment: 'confirmed' });
+  const { value } = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, 'confirmed');
+  if (value.err) throw new Error('Could not create the FBiT token account — please retry.');
+}
+
+/** True when `ownerAddress` has no FBiT token account, so referral rewards can't be paid to it. */
+export async function solanaIsRewardAccountMissing(ownerAddress: string): Promise<boolean> {
+  const mint = new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress);
+  return (await getRpcConnection().getAccountInfo(ata(mint, new PublicKey(ownerAddress)))) === null;
+}
+
+/** Creates the connected wallet's own FBiT token account if it is missing. */
+export async function solanaCreateRewardAccount(): Promise<void> {
+  await ensureTokenAccounts(new PublicKey(NETWORK_CONFIG.solana.rewardTokenAddress), [getOwner()]);
 }
 
 async function readClaimPaid(owner: PublicKey, tierIndex: number): Promise<{ amount: number; paid: number } | null> {
